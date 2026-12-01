@@ -5,27 +5,28 @@ import { useToast, useCada } from "./comun.jsx";
 import { Dia, NuevaReserva } from "./Dia.jsx";
 import { Vender, Pedido, Inventario, VentasDia, Cierre, lineaCancha } from "./Caja.jsx";
 import { Informe } from "./Informe.jsx";
+import { Equipo } from "./Equipo.jsx";
 
 function Login({ onEntrar }) {
-  const [email, setEmail] = useState("");
+  const [usuario, setUsuario] = useState("");
   const [clave, setClave] = useState("");
   const [err, setErr] = useState("");
   const [cargando, setCargando] = useState(false);
   const go = async (e) => {
     e.preventDefault(); setCargando(true); setErr("");
-    try { onEntrar(await entrar(email.trim(), clave)); } catch (x) { setErr(x.message); } finally { setCargando(false); }
+    try { onEntrar(await entrar(usuario, clave)); } catch (x) { setErr(x.message); } finally { setCargando(false); }
   };
   return (
     <div className="st" style={{ display: "grid", placeItems: "center", padding: 16 }}>
       <form className="card" style={{ width: "min(420px,100%)" }} onSubmit={go}>
         <h2>Arena Fútbol Club</h2>
-        <p className="muted">Entre con su correo y contraseña</p>
-        <label className="lb" htmlFor="em">Correo</label>
-        <input id="em" className="in" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <label className="lb" htmlFor="pw">Contraseña</label>
+        <p className="muted">Entre con su usuario (o cédula) y su clave</p>
+        <label className="lb" htmlFor="em">Usuario o cédula</label>
+        <input id="em" className="in" autoCapitalize="none" autoCorrect="off" autoComplete="username" value={usuario} onChange={(e) => setUsuario(e.target.value)} />
+        <label className="lb" htmlFor="pw">Clave</label>
         <input id="pw" className="in" type="password" autoComplete="current-password" value={clave} onChange={(e) => setClave(e.target.value)} />
         {err && <p className="err" style={{ marginTop: 12 }}>{err}</p>}
-        <button className="btn pri big full" style={{ marginTop: 16 }} disabled={cargando || !email || !clave}>{cargando ? "Entrando…" : "Entrar"}</button>
+        <button className="btn pri big full" style={{ marginTop: 16 }} disabled={cargando || !usuario || !clave}>{cargando ? "Entrando…" : "Entrar"}</button>
       </form>
     </div>
   );
@@ -77,7 +78,7 @@ function Panel({ perfil, onSalir }) {
 
   const tabs = [
     ["dia", "Canchas"], ["vender", "Vender"], ["nueva", "Nueva reserva"], ["pedido", "Recibir pedido"],
-    ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"], ...(admin ? [["informe", "Informe"]] : []),
+    ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"], ...(admin ? [["informe", "Informe"], ["equipo", "Equipo"]] : []),
   ];
 
   return (
@@ -107,6 +108,7 @@ function Panel({ perfil, onSalir }) {
         {tab === "ventas" && <VentasDia ventas={ventas} toast={toast} onAnulada={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "cierre" && <Cierre ventas={ventas} perfil={perfil} toast={toast} />}
         {tab === "informe" && admin && <Informe />}
+        {tab === "equipo" && admin && <Equipo perfil={perfil} toast={toast} />}
       </main>
       {toastVista}
     </div>

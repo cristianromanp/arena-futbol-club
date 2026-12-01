@@ -50,7 +50,7 @@ async function pedirToken(body, grant) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error_description || data.msg || "Correo o contraseña incorrectos");
+  if (!res.ok) throw new Error(grant === "password" ? "Usuario o clave incorrectos" : data.error_description || data.msg || "No se pudo entrar");
   return data;
 }
 
@@ -64,11 +64,18 @@ function aSesion(data, perfil) {
   };
 }
 
-export async function entrar(email, password) {
-  const data = await pedirToken({ email, password }, "password");
+// El equipo entra con usuario o cédula; por dentro Supabase usa un correo interno.
+export const DOMINIO_EQUIPO = "equipo.arenafc.co";
+export function correoDeUsuario(usuario) {
+  const u = String(usuario || "").trim().toLowerCase().replace(/\s+/g, "");
+  return u.includes("@") ? u : `${u}@${DOMINIO_EQUIPO}`;
+}
+
+export async function entrar(usuario, password) {
+  const data = await pedirToken({ email: correoDeUsuario(usuario), password }, "password");
   sesion = aSesion(data, null);
   const perfiles = await rest(`perfiles?id=eq.${data.user.id}&select=*`);
-  if (!perfiles?.length) { salir(); throw new Error("Este usuario no tiene permiso para entrar al panel."); }
+  if (!perfiles?.length || perfiles[0].activo === false) { salir(); throw new Error("Este usuario no tiene permiso para entrar al panel."); }
   sesion.perfil = perfiles[0];
   guardarSesion(sesion);
   return sesion;

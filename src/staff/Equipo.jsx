@@ -1,0 +1,85 @@
+import React, { useState } from "react";
+import { rest, funcion } from "../lib/api.js";
+import { Modal, useCada } from "./comun.jsx";
+
+const ROLES = {
+  admin: ["Administrador", "Todo, incluido el informe, precios, descuentos especiales y el equipo"],
+  vendedor: ["Vendedor", "Reservas, caja, pedidos e inventario"],
+  caja: ["Caja", "Reservas, caja, pedidos e inventario"],
+};
+
+// Usuarios del equipo: entran con usuario (o cédula) y clave, sin correo.
+export function Equipo({ perfil, toast }) {
+  const [gente, setGente] = useState([]);
+  const [nuevo, setNuevo] = useState(null);
+  const [clave, setClave] = useState(null);
+  const cargar = async () => { try { setGente(await rest("perfiles?order=nombre.asc") || []); } catch { /* reintenta */ } };
+  useCada(cargar, 60000, []);
+
+  const accion = async (body, ok) => {
+    try { await funcion("equipo", body); toast(ok); await cargar(); return true; }
+    catch (e) { toast(e.message, true); return false; }
+  };
+
+  return (
+    <section style={{ maxWidth: 820, margin: "0 auto" }}>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <h2 className="grow" style={{ margin: 0 }}>Equipo</h2>
+        <button className="btn pri" onClick={() => setNuevo({ nombre: "", usuario: "", clave: "", rol: "caja" })}>+ Agregar persona</button>
+      </div>
+      <div className="list">
+        {gente.map((g) => (
+          <div className="li" key={g.id} style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>
+            <div>
+              <b>{g.nombre}</b> {g.activo === false && <span className="chip bad">Desactivado</span>}<br />
+              <span className="muted">Usuario: {g.usuario || "—"} · {ROLES[g.rol]?.[0] || g.rol}</span>
+            </div>
+            <div className="row">
+              <button className="btn" onClick={() => setClave({ id: g.id, nombre: g.nombre, clave: "" })}>Cambiar clave</button>
+              {g.id !== perfil.id && (
+                <button className="btn" onClick={() => accion({ accion: "editar", id: g.id, activo: g.activo === false }, g.activo === false ? "Activado" : "Desactivado")}>
+                  {g.activo === false ? "Activar" : "Desactivar"}
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+        {!gente.length && <p className="empty">Cargando…</p>}
+      </div>
+      <p className="muted" style={{ marginTop: 10 }}>Si alguien se va, desactívelo: no podrá volver a entrar, pero sus ventas y reservas quedan guardadas.</p>
+
+      {nuevo && (
+        <Modal onClose={() => setNuevo(null)}>
+          <h3>Agregar persona</h3>
+          <label className="lb">Nombre</label>
+          <input className="in" value={nuevo.nombre} onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })} />
+          <label className="lb">Usuario o cédula (con esto entra)</label>
+          <input className="in" autoCapitalize="none" value={nuevo.usuario} onChange={(e) => setNuevo({ ...nuevo, usuario: e.target.value.replace(/\s/g, "") })} />
+          <label className="lb">Clave (mínimo 6)</label>
+          <input className="in" value={nuevo.clave} onChange={(e) => setNuevo({ ...nuevo, clave: e.target.value })} />
+          <label className="lb">Qué puede hacer</label>
+          <div className="pills">
+            {Object.entries(ROLES).map(([k, [l]]) => <button key={k} className="pill" aria-pressed={nuevo.rol === k} onClick={() => setNuevo({ ...nuevo, rol: k })}>{l}</button>)}
+          </div>
+          <p className="muted">{ROLES[nuevo.rol][1]}</p>
+          <div className="two" style={{ marginTop: 12 }}>
+            <button className="btn" onClick={() => setNuevo(null)}>Volver</button>
+            <button className="btn pri big" disabled={!nuevo.nombre.trim() || nuevo.usuario.length < 3 || nuevo.clave.length < 6}
+              onClick={async () => (await accion({ accion: "crear", ...nuevo }, `${nuevo.nombre} ya puede entrar ✓`)) && setNuevo(null)}>Crear</button>
+          </div>
+        </Modal>
+      )}
+      {clave && (
+        <Modal onClose={() => setClave(null)}>
+          <h3>Nueva clave para {clave.nombre}</h3>
+          <input className="in" value={clave.clave} onChange={(e) => setClave({ ...clave, clave: e.target.value })} placeholder="Mínimo 6 caracteres" />
+          <div className="two" style={{ marginTop: 12 }}>
+            <button className="btn" onClick={() => setClave(null)}>Volver</button>
+            <button className="btn pri big" disabled={clave.clave.length < 6}
+              onClick={async () => (await accion({ accion: "clave", id: clave.id, clave: clave.clave }, "Clave cambiada ✓")) && setClave(null)}>Guardar</button>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}

@@ -108,10 +108,12 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       <ul className="calc">
         <li><span>Valor de la hora</span><b>{fmtMoney(v.tarifa)}</b></li>
         {v.descuento > 0 && <li><span>Descuento {r.descuento_porcentaje}% {r.motivo_descuento ? `(${r.motivo_descuento})` : ""}</span><b>-{fmtMoney(v.descuento)}</b></li>}
-        {v.deposito > 0 && <li><span>Depósito ya pagado</span><b>-{fmtMoney(v.deposito)}</b></li>}
+        {v.deposito > 0 && <li><span>Ya pagó por adelantado</span><b>-{fmtMoney(v.deposito)}</b></li>}
         {r.es_gratis && <li><span>Hora gratis por bono</span><b>$0</b></li>}
         <li><span><b>Cobrar hoy</b></span><b>{fmtMoney(v.cobrar)}</b></li>
-        <li><span>Depósito</span><b>{r.monto_deposito ? (r.deposito_pagado ? `Pagado (${fmtMoney(r.monto_deposito)})` : `Pendiente (${fmtMoney(r.monto_deposito)})`) : "Sin depósito"}</b></li>
+        <li><span>{r.es_fija ? "Depósito" : "Pago por adelantado"}</span><b>{r.monto_deposito
+          ? (r.deposito_pagado ? `Pagado (${fmtMoney(r.monto_deposito)})` : `Por confirmar en Bold (${fmtMoney(r.monto_deposito)})`)
+          : r.es_fija ? "Sin depósito" : "Paga en la cancha"}</b></li>
       </ul>
       {r.notas && <p className="muted">{r.notas}</p>}
 
@@ -129,7 +131,7 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       <div className="two" style={{ marginTop: 10 }}>
         {r.monto_deposito > 0 && (
           <button className="btn" onClick={() => hacer(() => patch({ deposito_pagado: !r.deposito_pagado }), "Depósito actualizado")}>
-            {r.deposito_pagado ? "Quitar depósito" : "Marcar depósito pagado"}
+            {r.deposito_pagado ? "Quitar pago" : r.es_fija ? "Marcar depósito pagado" : "Ya vi el pago en Bold"}
           </button>
         )}
         {r.cliente_id && (
@@ -196,7 +198,8 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
   const cancha = canchas.find((c) => c.id === canchaId);
   const ocupada = (cid, h) => ocupadas.some((r) => r.cancha_id === cid && hh(r) === h);
   const deConfianza = confianza || cliente?.de_confianza;
-  const monto = deConfianza ? 0 : tipo === "fija" ? DEP_FIJA : tipo === "diaria" ? DEP_DIARIA : 0;
+  // Fijas: depósito de garantía. Del día: abono opcional.
+  const monto = deConfianza ? 0 : tipo === "fija" ? DEP_FIJA : tipo === "diaria" && depPagado ? DEP_DIARIA : 0;
   const tarifa = cancha && hora != null ? precioCancha(tarifas, cancha.formato, `${hora}:00`) : null;
   const pct = cumple ? 10 : descuento;
   const listo = canchaId && hora != null && (cliente || nuevo.nombre.trim()) && !ocupada(canchaId, hora);
@@ -286,11 +289,13 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       {!cliente?.de_confianza && (
         <label className="check"><input type="checkbox" checked={confianza} onChange={(e) => setConfianza(e.target.checked)} /> Cliente de confianza (no deja depósito)</label>
       )}
-      {monto > 0 ? (
-        <label className="check warn"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Ya pagó el depósito de {fmtMoney(monto)}</label>
-      ) : (
-        <p className="muted">{deConfianza ? "Cliente de confianza: no necesita depósito." : "Sin depósito."}</p>
-      )}
+      {deConfianza ? (
+        <p className="muted">Cliente de confianza: no necesita depósito.</p>
+      ) : tipo === "fija" ? (
+        <label className="check warn"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Ya pagó el depósito de {fmtMoney(DEP_FIJA)}</label>
+      ) : tipo === "diaria" ? (
+        <label className="check"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Dejó un abono de {fmtMoney(DEP_DIARIA)} (opcional)</label>
+      ) : null}
       <label className="check"><input type="checkbox" checked={cumple} onChange={(e) => setCumple(e.target.checked)} /> Cumpleaños: 10% de descuento</label>
       {esAdmin && !cumple && (
         <><label className="lb">Descuento especial (%)</label>

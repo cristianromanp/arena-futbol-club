@@ -75,7 +75,7 @@ function precioParaHora(tarifas, formato, hora) {
 }
 
 const JUEGOS_PARA_GRATIS = 10;
-const DEPOSITO_RESERVA = 10000; // depósito para separar una reserva del día
+const ABONO_SUGERIDO = 10000; // abono opcional para separar una reserva del día
 
 export default function BookingApp() {
   const [step, setStep] = useState(1);
@@ -102,6 +102,7 @@ export default function BookingApp() {
   const [fechaNacimiento, setFechaNacimiento] = useState("");
   const [guardando, setGuardando] = useState(false);
   const [codigo, setCodigo] = useState("");
+  const [pago, setPago] = useState("cancha"); // cancha | abono | total (opcional)
 
   // Fidelización
   const [juegosPagados, setJuegosPagados] = useState(null); // null = aún no consultado
@@ -234,8 +235,9 @@ export default function BookingApp() {
           fecha: toYMD(fecha),
           hora,
           estado: "confirmada",
-          deposito_pagado: seraGratis ? true : false,
-          monto_deposito: seraGratis ? 0 : DEPOSITO_RESERVA,
+          // El pago por adelantado es opcional; el equipo lo confirma cuando lo ve en Bold.
+          deposito_pagado: false,
+          monto_deposito: seraGratis ? 0 : pago === "abono" ? ABONO_SUGERIDO : pago === "total" ? precioFinal : 0,
           es_gratis: seraGratis,
           descuento_porcentaje: descuentoPct,
           motivo_descuento: esCumple ? "cumpleaños" : null,
@@ -261,6 +263,7 @@ export default function BookingApp() {
     setCedula("");
     setTelefono("");
     setCodigo("");
+    setPago("cancha");
     setError("");
     setJuegosPagados(null);
     setStep(1);
@@ -268,6 +271,7 @@ export default function BookingApp() {
 
   const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const precioSeleccionado = cancha && hora ? precioParaHora(tarifas, cancha.formato, hora) : null;
+  const precioFinal = precioSeleccionado == null ? 0 : esCumple ? Math.round(precioSeleccionado * 0.9) : precioSeleccionado;
 
   return (
     <div
@@ -514,13 +518,39 @@ export default function BookingApp() {
                     <span style={{ color: COLORS.turf, fontWeight: 700 }}>-10%</span>
                   </div>
                 )}
-                <div className="flex justify-between mt-1" style={{ fontSize: 13 }}>
-                  <span style={{ color: COLORS.textLo }}>Depósito para reservar</span>
-                  <span style={{ fontWeight: 800, color: seraGratis ? COLORS.turfBright : COLORS.flood }}>
-                    {seraGratis ? "GRATIS 🎉" : fmtMoney(DEPOSITO_RESERVA)}
-                  </span>
-                </div>
+                {seraGratis && (
+                  <div className="flex justify-between mt-1" style={{ fontSize: 13 }}>
+                    <span style={{ color: COLORS.textLo }}>Por fidelidad</span>
+                    <span style={{ fontWeight: 800, color: COLORS.turfBright }}>GRATIS 🎉</span>
+                  </div>
+                )}
               </div>
+
+              {!seraGratis && (
+                <div className="flex flex-col gap-2">
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>¿Cómo quieres pagar? (opcional)</span>
+                  {[
+                    ["cancha", "Pago en la cancha", "Pagas el día que juegas"],
+                    ["abono", `Abonar ${fmtMoney(ABONO_SUGERIDO)}`, "Separa tu cancha con un abono"],
+                    ["total", `Pagar todo (${fmtMoney(precioFinal)})`, "Llegas y juegas"],
+                  ].map(([id, titulo, sub]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setPago(id)}
+                      className="rounded-xl px-3.5 py-2.5 text-left"
+                      style={{
+                        background: pago === id ? "rgba(240,99,29,0.15)" : COLORS.surfaceAlt,
+                        border: `1px solid ${pago === id ? COLORS.turf : COLORS.line}`,
+                        color: COLORS.textHi,
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, fontSize: 14 }}>{titulo}</div>
+                      <div style={{ fontSize: 11, color: COLORS.textLo }}>{sub}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="flex flex-col gap-2.5">
                 <input
@@ -582,7 +612,9 @@ export default function BookingApp() {
               {error && <p style={{ color: COLORS.danger, fontSize: 12 }}>{error}</p>}
 
               <p style={{ color: COLORS.textLo, fontSize: 11, lineHeight: 1.4 }}>
-                La reserva queda fija una vez se registre el pago del depósito.
+                {pago === "cancha" || seraGratis
+                  ? "Tu cancha queda separada. Si no puedes venir, avísanos para liberarla."
+                  : "Haz el pago por Bold / QR de Arena y muestra el comprobante al llegar."}
               </p>
 
               <button
@@ -616,6 +648,11 @@ export default function BookingApp() {
                 <div style={{ fontSize: 11, color: COLORS.textLo, letterSpacing: "0.15em" }}>CÓDIGO</div>
                 <div style={{ fontWeight: 800, fontSize: 20, color: COLORS.flood, letterSpacing: "0.05em" }}>{codigo}</div>
               </div>
+              {!seraGratis && pago !== "cancha" && (
+                <p style={{ color: COLORS.textLo, fontSize: 12 }}>
+                  Recuerda pagar {pago === "total" ? fmtMoney(precioFinal) : fmtMoney(ABONO_SUGERIDO)} por Bold / QR de Arena y mostrar el comprobante al llegar.
+                </p>
+              )}
               <button onClick={reiniciar} className="rounded-xl py-3 w-full mt-2" style={{ background: COLORS.turf, color: "#0A0E14", fontWeight: 800 }}>
                 Hacer otra reserva
               </button>
