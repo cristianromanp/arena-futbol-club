@@ -55,6 +55,7 @@ function Panel({ perfil, onSalir }) {
   const [visto, setVisto] = useState(null);
   const [toastVista, toast] = useToast();
   const admin = perfil.rol === "admin";
+  const caja = admin || perfil.rol === "caja"; // vendedor: solo reservas de canchas
 
   useEffect(() => {
     Promise.all([rest("canchas?activa=eq.true&order=orden.asc"), rest("tarifas?select=*")])
@@ -67,7 +68,7 @@ function Panel({ perfil, onSalir }) {
     catch (e) { setErr("No se pudieron cargar las ventas. " + e.message); }
   };
   useCada(cargarProductos, 20000, []);
-  useCada(cargarVentas, 15000, []);
+  useCada(() => caja && cargarVentas(), 15000, []);
 
   // Reservas ya cobradas (para no cobrarlas dos veces)
   const cobradas = useMemo(() => {
@@ -77,14 +78,15 @@ function Panel({ perfil, onSalir }) {
   }, [ventas]);
 
   const tabs = [
-    ["dia", "Canchas"], ["vender", "Vender"], ["nueva", "Nueva reserva"], ["pedido", "Recibir pedido"],
-    ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"], ...(admin ? [["informe", "Informe"], ["equipo", "Equipo"]] : []),
+    ["dia", "Canchas"], ...(caja ? [["vender", "Vender"]] : []), ["nueva", "Nueva reserva"],
+    ...(caja ? [["pedido", "Recibir pedido"], ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"]] : []),
+    ...(admin ? [["informe", "Informe"], ["equipo", "Equipo"]] : []),
   ];
 
   return (
     <div className="st">
       <header className="st-top">
-        <div className="st-brand">Arena<small>{perfil.nombre} · {visto ? "actualizado " + visto.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" }) : "conectando…"}</small></div>
+        <div className="st-brand">Arena<small>{perfil.nombre} · {!caja ? "reservas" : visto ? "actualizado " + visto.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" }) : "conectando…"}</small></div>
         <nav className="st-tabs" role="tablist">
           {tabs.map(([id, l]) => (
             <button key={id} role="tab" className="st-tab" aria-selected={tab === id} onClick={() => { setTab(id); if (id === "nueva") setPrevio(null); }}>
@@ -99,14 +101,14 @@ function Panel({ perfil, onSalir }) {
         {tab === "dia" && <Dia canchas={canchas} tarifas={tarifas} perfil={perfil} cobradas={cobradas} toast={toast}
           onCobrar={(r, fecha) => { setCarrito((c) => (c.some((l) => l.key === "r" + r.id + fecha) ? c : [...c, lineaCancha(r, fecha, tarifas)])); setTab("vender"); }}
           onNueva={(p) => { setPrevio(p); setTab("nueva"); }} />}
-        {tab === "vender" && <Vender productos={productos} tarifas={tarifas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
+        {tab === "vender" && caja && <Vender productos={productos} tarifas={tarifas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
           onVendido={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "nueva" && <NuevaReserva key={JSON.stringify(previo)} canchas={canchas} tarifas={tarifas} perfil={perfil} previo={previo} toast={toast}
           onListo={() => setTab("dia")} />}
-        {tab === "pedido" && <Pedido productos={productos} toast={toast} onGuardado={cargarProductos} />}
-        {tab === "inventario" && <Inventario productos={productos} perfil={perfil} toast={toast} onCambio={cargarProductos} />}
-        {tab === "ventas" && <VentasDia ventas={ventas} toast={toast} onAnulada={() => { cargarVentas(); cargarProductos(); }} />}
-        {tab === "cierre" && <Cierre ventas={ventas} perfil={perfil} toast={toast} />}
+        {tab === "pedido" && caja && <Pedido productos={productos} toast={toast} onGuardado={cargarProductos} />}
+        {tab === "inventario" && caja && <Inventario productos={productos} perfil={perfil} toast={toast} onCambio={cargarProductos} />}
+        {tab === "ventas" && caja && <VentasDia ventas={ventas} toast={toast} perfil={perfil} onAnulada={() => { cargarVentas(); cargarProductos(); }} />}
+        {tab === "cierre" && caja && <Cierre ventas={ventas} perfil={perfil} toast={toast} />}
         {tab === "informe" && admin && <Informe />}
         {tab === "equipo" && admin && <Equipo perfil={perfil} toast={toast} />}
       </main>

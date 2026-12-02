@@ -3,9 +3,9 @@ import { rest, funcion } from "../lib/api.js";
 import { Modal, useCada } from "./comun.jsx";
 
 const ROLES = {
-  admin: ["Administrador", "Todo, incluido el informe, precios, descuentos especiales y el equipo"],
-  vendedor: ["Vendedor", "Reservas, caja, pedidos e inventario"],
-  caja: ["Caja", "Reservas, caja, pedidos e inventario"],
+  admin: ["Administrador", "Todo: informe, precios, inventario, descuentos especiales, anular ventas y el equipo"],
+  caja: ["Cafetería y caja", "Vende en la cafetería, cobra canchas, monta reservas, ve el inventario y carga pedidos. No puede modificar el inventario ni anular ventas."],
+  vendedor: ["Vendedor de canchas", "Solo ve las canchas y monta reservas. No cobra ni ve la cafetería."],
 };
 
 // Usuarios del equipo: entran con usuario (o cédula) y clave, sin correo.

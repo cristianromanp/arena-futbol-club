@@ -117,7 +117,7 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       </ul>
       {r.notas && <p className="muted">{r.notas}</p>}
 
-      {!pagada && <button className="btn ok big full" style={{ marginTop: 14 }} onClick={onCobrar}>Cobrar {fmtMoney(v.cobrar)}</button>}
+      {!pagada && perfil.rol !== "vendedor" && <button className="btn ok big full" style={{ marginTop: 14 }} onClick={onCobrar}>Cobrar {fmtMoney(v.cobrar)}</button>}
 
       {libres.length > 0 && (
         <>

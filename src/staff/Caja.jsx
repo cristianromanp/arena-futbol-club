@@ -273,6 +273,7 @@ export function Inventario({ productos, perfil, onCambio, toast }) {
         <div className="kpi"><small>Sin costo cargado</small><b>{activos.filter((p) => p.costo == null).length}</b></div>
         <div className="kpi"><small>Valor del inventario</small><b>{fmtMoney(valor)}</b></div>
       </div>
+      {perfil.rol !== "admin" && <p className="muted">Para corregir precios o unidades, avísele al administrador. Los pedidos nuevos se cargan en "Recibir pedido".</p>}
       <div className="row" style={{ marginBottom: 12 }}>
         <input className="in grow" type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
         {perfil.rol === "admin" && <button className="btn" onClick={() => setEd({ nuevo: true, nombre: "", precio: 0, costo: null, stock: 0, categoria: "Paquetes" })}>+ Producto nuevo</button>}
@@ -280,7 +281,7 @@ export function Inventario({ productos, perfil, onCambio, toast }) {
       <div className="list">
         <div className="inv h"><span>Producto</span><span className="num">Quedan</span><span className="num">Precio</span><span className="num cst">Costo</span></div>
         {lista.map((p) => (
-          <button key={p.id} className="inv" onClick={() => setEd({ ...p })}>
+          <button key={p.id} className="inv" disabled={perfil.rol !== "admin"} style={{ opacity: 1, cursor: perfil.rol === "admin" ? "pointer" : "default" }} onClick={() => setEd({ ...p })}>
             <span>{p.nombre}</span><span className={"st" + (p.stock <= 3 ? " low" : "")}>{p.stock}</span>
             <span className="num">{fmtMoney(p.precio)}</span><span className="num cst">{p.costo != null ? fmtMoney(p.costo) : "—"}</span>
           </button>
@@ -335,7 +336,7 @@ export function resumen(ventas) {
 }
 const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro", "bad"] };
 
-export function VentasDia({ ventas, onAnulada, toast }) {
+export function VentasDia({ ventas, onAnulada, toast, perfil }) {
   const [conf, setConf] = useState(null);
   const r = resumen(ventas);
   return (
@@ -355,7 +356,7 @@ export function VentasDia({ ventas, onAnulada, toast }) {
             <span className="t">{new Date(v.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</span>
             <div>{(v.items || []).map((i) => (i.tipo === "cancha" ? i.nombre : `${i.cantidad} × ${i.nombre}`)).join(", ")}<br />
               <span className={"chip " + METODO[v.metodo][1]}>{METODO[v.metodo][0]}{v.metodo === "dividido" ? `: ${fmtMoney(v.efectivo)} efectivo + ${fmtMoney(v.bold)} Bold` : ""}</span></div>
-            <div className="r">{fmtMoney(v.total)}<br /><button className="link" onClick={() => setConf(v)}>Anular</button></div>
+            <div className="r">{fmtMoney(v.total)}{perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
           </div>
         )) : <p className="empty">Todavía no hay ventas hoy.</p>}
       </div>
