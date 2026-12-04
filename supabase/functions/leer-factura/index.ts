@@ -11,6 +11,16 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
 Deno.serve(async (req) => {
+  try {
+    return await atender(req);
+  } catch (e) {
+    // Nunca registrar detalles que puedan incluir la clave
+    console.error("Error inesperado:", e instanceof Error ? e.name : "desconocido");
+    return json({ error: "Error inesperado leyendo la factura" }, 500);
+  }
+});
+
+async function atender(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
 
@@ -25,7 +35,8 @@ Deno.serve(async (req) => {
   });
   if (!quien.ok || (await quien.json()) !== true) return json({ error: "Solo el equipo puede leer facturas" }, 401);
 
-  const key = Deno.env.get("ANTHROPIC_API_KEY");
+  // Quita espacios o saltos de línea que se cuelan al pegar la clave
+  const key = (Deno.env.get("ANTHROPIC_API_KEY") ?? "").replace(/\s+/g, "");
   if (!key) return json({ error: "Falta configurar la clave de Claude (ANTHROPIC_API_KEY)" }, 500);
 
   // 2) Datos de la página
@@ -64,7 +75,7 @@ ${lista}`;
     }),
   });
   if (!r.ok) {
-    console.error("Claude", r.status, await r.text());
+    console.error("Claude respondió", r.status);
     return json({ error: `Claude respondió con error ${r.status}` }, 502);
   }
   const data = await r.json();
@@ -74,7 +85,7 @@ ${lista}`;
     const out = JSON.parse(texto.slice(ini, fin + 1));
     return json({ proveedor: out.proveedor ?? "", lineas: Array.isArray(out.lineas) ? out.lineas : [] });
   } catch {
-    console.error("Respuesta no JSON", texto.slice(0, 500));
+    console.error("Respuesta no JSON");
     return json({ error: "No se pudo entender la factura" }, 502);
   }
-});
+}
