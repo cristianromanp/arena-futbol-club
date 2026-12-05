@@ -259,35 +259,126 @@ export function Pedido({ productos, onGuardado, toast }) {
 }
 
 // ---------- Inventario ----------
+const nivel = (st) => (st <= 3 ? "bajo" : st <= 8 ? "medio" : "ok");
 export function Inventario({ productos, perfil, onCambio, toast }) {
   const [q, setQ] = useState("");
+  const [filtro, setFiltro] = useState("todos");
   const [ed, setEd] = useState(null);
+  const [conteo, setConteo] = useState(false);
+  const admin = perfil.rol === "admin";
   const activos = productos.filter((p) => p.activo);
-  const lista = activos.filter((p) => !q || norm(p.nombre).includes(norm(q))).sort((a, b) => a.stock - b.stock);
+  if (conteo) return <Conteo productos={activos} toast={toast} onSalir={() => { setConteo(false); onCambio(); }} />;
+  const bajos = activos.filter((p) => p.stock <= 3).length;
+  const sinCosto = activos.filter((p) => p.costo == null).length;
   const valor = activos.reduce((a, p) => a + Math.max(0, p.stock) * (p.costo || 0), 0);
+  const lista = activos.filter((p) => (!q || norm(p.nombre).includes(norm(q)))
+    && (filtro === "todos" || (filtro === "bajo" ? p.stock <= 3 : p.costo == null)));
+  const grupos = CATS.map((c) => [c, lista.filter((p) => p.categoria === c).sort((x, y) => x.stock - y.stock || x.nombre.localeCompare(y.nombre))])
+    .concat([["Otros", lista.filter((p) => !CATS.includes(p.categoria))]]).filter(([, ps]) => ps.length);
   return (
     <section>
       <div className="kpis">
         <div className="kpi"><small>Productos</small><b>{activos.length}</b></div>
-        <div className="kpi"><small>Por acabarse (3 o menos)</small><b style={{ color: "var(--bad)" }}>{activos.filter((p) => p.stock <= 3).length}</b></div>
-        <div className="kpi"><small>Sin costo cargado</small><b>{activos.filter((p) => p.costo == null).length}</b></div>
-        <div className="kpi"><small>Valor del inventario</small><b>{fmtMoney(valor)}</b></div>
+        <div className="kpi"><small>Por acabarse (3 o menos)</small><b style={{ color: bajos ? "var(--bad)" : undefined }}>{bajos}</b></div>
+        <div className="kpi"><small>Sin costo cargado</small><b>{sinCosto}</b></div>
+        <div className="kpi"><small>Valor del inventario (a costo)</small><b>{fmtMoney(valor)}</b></div>
       </div>
-      {perfil.rol !== "admin" && <p className="muted">Para corregir precios o unidades, avísele al administrador. Los pedidos nuevos se cargan en "Recibir pedido".</p>}
-      <div className="row" style={{ marginBottom: 12 }}>
+      {!admin && <p className="muted">Para corregir precios o unidades, avísele al administrador. Los pedidos nuevos se cargan en "Recibir pedido".</p>}
+      <div className="row" style={{ marginBottom: 10 }}>
         <input className="in grow" type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {perfil.rol === "admin" && <button className="btn" onClick={() => setEd({ nuevo: true, nombre: "", precio: 0, costo: null, stock: 0, categoria: "Paquetes" })}>+ Producto nuevo</button>}
+        {admin && <button className="btn pri" onClick={() => setConteo(true)}>Hacer conteo</button>}
+        {admin && <button className="btn" onClick={() => setEd({ nuevo: true, nombre: "", precio: 0, costo: null, stock: 0, categoria: "Paquetes" })}>+ Producto nuevo</button>}
       </div>
-      <div className="list">
-        <div className="inv h"><span>Producto</span><span className="num">Quedan</span><span className="num">Precio</span><span className="num cst">Costo</span></div>
-        {lista.map((p) => (
-          <button key={p.id} className="inv" disabled={perfil.rol !== "admin"} style={{ opacity: 1, cursor: perfil.rol === "admin" ? "pointer" : "default" }} onClick={() => setEd({ ...p })}>
-            <span>{p.nombre}</span><span className={"st" + (p.stock <= 3 ? " low" : "")}>{p.stock}</span>
-            <span className="num">{fmtMoney(p.precio)}</span><span className="num cst">{p.costo != null ? fmtMoney(p.costo) : "—"}</span>
-          </button>
+      <div className="pills">
+        {[["todos", "Todos"], ["bajo", `Por acabarse (${bajos})`], ["sincosto", `Sin costo (${sinCosto})`]].map(([k, l]) => (
+          <button key={k} className="pill" aria-pressed={filtro === k} onClick={() => setFiltro(k)}>{l}</button>
         ))}
       </div>
+      {grupos.map(([cat, ps]) => (
+        <div key={cat} className="invgrupo">
+          <h3>{cat} <span className="muted">· {ps.length}</span></h3>
+          <div className="list">
+            {ps.map((p) => {
+              const gana = p.costo != null ? p.precio - p.costo : null;
+              return (
+                <button key={p.id} className="invrow" disabled={!admin} onClick={() => setEd({ ...p })}>
+                  <span className="nom">
+                    <b>{p.nombre}</b>
+                    <small>Precio {fmtMoney(p.precio)} · {p.costo != null ? <>Costo {fmtMoney(p.costo)} · Gana {fmtMoney(gana)}{p.precio ? ` (${Math.round((gana / p.precio) * 100)}%)` : ""}</> : <span className="sinc">sin costo</span>}</small>
+                  </span>
+                  <span className={"stk " + nivel(p.stock)}><b>{p.stock}</b><small>und</small></span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {!grupos.length && <p className="empty">{activos.length ? "No hay productos con ese filtro." : "Cargando productos…"}</p>}
       {ed && <EditarProducto p={ed} perfil={perfil} productos={productos} onClose={() => setEd(null)} onListo={() => { setEd(null); onCambio(); }} toast={toast} />}
+    </section>
+  );
+}
+
+// Conteo físico: escribir unidades contadas y costo de todos los productos en una sola pantalla
+function Conteo({ productos, toast, onSalir }) {
+  const [vals, setVals] = useState({}); // id -> { stock, costo }
+  const [guardando, setGuardando] = useState(false);
+  const [q, setQ] = useState("");
+  const cambiados = Object.entries(vals).filter(([id, v]) => {
+    const p = productos.find((x) => x.id === id);
+    return p && ((v.stock !== undefined && v.stock !== p.stock) || (v.costo !== undefined && v.costo !== (p.costo ?? 0)));
+  });
+  const poner = (id, k, v) => setVals((o) => ({ ...o, [id]: { ...o[id], [k]: v } }));
+  const guardar = async () => {
+    setGuardando(true);
+    let ok = 0;
+    try {
+      for (const [id, v] of cambiados) {
+        const body = {};
+        if (v.stock !== undefined) body.stock = v.stock;
+        if (v.costo !== undefined) body.costo = v.costo || null;
+        await rest(`productos?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify(body) });
+        ok++;
+      }
+      toast(`Conteo guardado: ${ok} productos actualizados ✓`); onSalir();
+    } catch (e) { toast(`Se guardaron ${ok}. Error: ${e.message}`, true); }
+    finally { setGuardando(false); }
+  };
+  const lista = productos.filter((p) => !q || norm(p.nombre).includes(norm(q)));
+  return (
+    <section>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <h2 className="grow" style={{ margin: 0 }}>Conteo de inventario</h2>
+        <button className="btn" onClick={() => (cambiados.length ? confirm("¿Salir sin guardar?") : true) && onSalir()}>Salir</button>
+        <button className="btn ok" disabled={!cambiados.length || guardando} onClick={guardar}>{guardando ? "Guardando…" : `Guardar (${cambiados.length})`}</button>
+      </div>
+      <p className="muted">Escriba lo que contó y el costo por unidad. Solo se guardan los productos que cambie. Deje en blanco lo que no quiera cambiar.</p>
+      <input className="in" style={{ marginBottom: 10 }} type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+      {CATS.map((cat) => {
+        const ps = lista.filter((p) => p.categoria === cat);
+        if (!ps.length) return null;
+        return (
+          <div key={cat} className="invgrupo">
+            <h3>{cat}</h3>
+            <div className="list">
+              <div className="conteo h"><span>Producto</span><span>Contadas</span><span>Costo c/u</span></div>
+              {ps.map((p) => {
+                const v = vals[p.id] || {};
+                return (
+                  <div key={p.id} className={"conteo" + (v.stock !== undefined || v.costo !== undefined ? " cambiado" : "")}>
+                    <span><b>{p.nombre}</b><small>Sistema: {p.stock} und{p.costo != null ? ` · costo ${fmtMoney(p.costo)}` : ""}</small></span>
+                    <input className="in" inputMode="numeric" placeholder={String(p.stock)} value={v.stock ?? ""}
+                      onChange={(e) => { const t = e.target.value.replace(/\D/g, ""); poner(p.id, "stock", t === "" ? undefined : parseInt(t, 10)); }} />
+                    <Plata value={v.costo ?? 0} placeholder={p.costo != null ? fmtMoney(p.costo) : "$0"}
+                      onChange={(c) => poner(p.id, "costo", c || undefined)} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      <button className="btn ok big full" disabled={!cambiados.length || guardando} onClick={guardar}>{guardando ? "Guardando…" : `Guardar conteo (${cambiados.length} productos)`}</button>
     </section>
   );
 }
