@@ -6,19 +6,67 @@ import { valorReserva } from "./Dia.jsx";
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
 
+// ---------- Códigos de barras (compartido) ----------
+export function useCodigos() {
+  const [codigos, setCodigos] = useState({});
+  const cargar = async () => {
+    try { const r = await rest("codigos_barra?select=codigo,producto_id"); setCodigos(Object.fromEntries((r || []).map((x) => [x.codigo, x.producto_id]))); } catch { /* reintenta */ }
+  };
+  useCada(cargar, 60000, []);
+  const ensenar = async (codigo, producto_id) => {
+    await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo, producto_id }) });
+    setCodigos((c) => ({ ...c, [codigo]: producto_id }));
+  };
+  return { codigos, ensenar };
+}
+
+// Cuando el lector lee un código que no conocemos: elegir una vez qué producto es
+function CodigoNuevo({ codigo, productos, onElegir, onClose }) {
+  const [q, setQ] = useState("");
+  return (
+    <Modal onClose={onClose}>
+      <h3>Código nuevo</h3>
+      <p className="muted" style={{ marginTop: 0 }}>Este código <b>{codigo}</b> todavía no lo conocemos. Toque qué producto es y queda guardado para siempre.</p>
+      <input className="in" type="search" autoFocus placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="list" style={{ maxHeight: "50vh", overflow: "auto", marginTop: 10 }}>
+        {productos.filter((p) => p.activo !== false && (!q || norm(p.nombre).includes(norm(q)))).map((p) => (
+          <button key={p.id} className="li" style={{ gridTemplateColumns: "minmax(0,1fr) auto", textAlign: "left" }} onClick={() => onElegir(p)}>
+            <b>{p.nombre}</b><span>{fmtMoney(p.precio)}</span>
+          </button>
+        ))}
+      </div>
+      <button className="btn full" style={{ marginTop: 12 }} onClick={onClose}>Cancelar</button>
+    </Modal>
+  );
+}
+
+// Lector + aprendizaje: onProducto(p) cuando el código es conocido o recién enseñado
+function useEscaner(productos, onProducto, toast, activo = true) {
+  const { codigos, ensenar } = useCodigos();
+  const [nuevo, setNuevo] = useState(null);
+  const leer = (codigo) => {
+    codigo = String(codigo).trim();
+    const p = productos.find((x) => x.id === codigos[codigo]);
+    if (p) { pito(true); onProducto(p); } else { pito(false); setNuevo(codigo); }
+  };
+  useLector(leer, activo && !nuevo);
+  const modal = nuevo && (
+    <CodigoNuevo codigo={nuevo} productos={productos} onClose={() => setNuevo(null)}
+      onElegir={async (p) => {
+        try { await ensenar(nuevo, p.id); pito(true); toast(`Aprendido ✓ ${p.nombre}`); setNuevo(null); onProducto(p); }
+        catch (e) { toast("No se pudo guardar el código: " + e.message, true); }
+      }} />
+  );
+  return { leer, modal, codigos };
+}
+
 // ---------- Vender ----------
 export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
   const [cat, setCat] = useState("Canchas");
   const [q, setQ] = useState("");
   const [hoy, setHoy] = useState([]);
   const [pago, setPago] = useState(null);
-  const [codigos, setCodigos] = useState({});
-  const [nuevoCod, setNuevoCod] = useState(null);
   useCada(async () => { try { setHoy(await reservasDelDia(hoyYMD())); } catch { /* reintenta */ } }, 30000, []);
-  const cargarCodigos = async () => {
-    try { const r = await rest("codigos_barra?select=codigo,producto_id"); setCodigos(Object.fromEntries((r || []).map((x) => [x.codigo, x.producto_id]))); } catch { /* reintenta */ }
-  };
-  useCada(cargarCodigos, 60000, []);
 
   const total = carrito.reduce((a, l) => a + l.precio * l.cantidad, 0);
   const enCarrito = new Set(carrito.map((l) => l.key));
@@ -34,23 +82,10 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
   const cambiar = (key, d) => setCarrito((c) => c.map((x) => (x.key === key ? { ...x, cantidad: x.cantidad + d } : x)).filter((x) => x.cantidad > 0));
 
   // Lector de códigos: escanear = poner en el carrito
-  const escaneado = (codigo) => {
-    codigo = String(codigo).trim();
-    const p = productos.find((x) => x.id === codigos[codigo]);
-    if (p) {
-      agregar(p); pito(true); toast(`+1 ${p.nombre}`);
-      if (cat === "Canchas") setCat("Todo");
-    } else { pito(false); setNuevoCod({ codigo, q: "" }); }
-  };
-  useLector(escaneado, !pago && !nuevoCod);
-  const ensenar = async (p) => {
-    try {
-      await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo: nuevoCod.codigo, producto_id: p.id }) });
-      setCodigos((c) => ({ ...c, [nuevoCod.codigo]: p.id }));
-      agregar(p); pito(true); toast(`Aprendido ✓ La próxima vez ${p.nombre} entra solo`);
-      setNuevoCod(null);
-    } catch (e) { toast("No se pudo guardar el código: " + e.message, true); }
-  };
+  const { leer: escaneado, modal: modalCodigo, codigos } = useEscaner(productos, (p) => {
+    agregar(p); toast(`+1 ${p.nombre}`);
+    if (cat === "Canchas") setCat("Todo");
+  }, toast, !pago);
 
   const registrar = async (metodo, recibido, bold) => {
     const efectivo = total - bold;
@@ -119,21 +154,7 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
       {pago && pago !== "cortesia" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
       {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
         onListo={() => { setCarrito([]); setPago(null); onVendido(); }} />}
-      {nuevoCod && (
-        <Modal onClose={() => setNuevoCod(null)}>
-          <h3>Código nuevo</h3>
-          <p className="muted" style={{ marginTop: 0 }}>Este código <b>{nuevoCod.codigo}</b> todavía no lo conocemos. Toque qué producto es y queda guardado para siempre.</p>
-          <input className="in" type="search" autoFocus placeholder="Buscar producto…" value={nuevoCod.q} onChange={(e) => setNuevoCod({ ...nuevoCod, q: e.target.value })} />
-          <div className="list" style={{ maxHeight: "50vh", overflow: "auto", marginTop: 10 }}>
-            {productos.filter((p) => p.activo !== false && (!nuevoCod.q || norm(p.nombre).includes(norm(nuevoCod.q)))).map((p) => (
-              <button key={p.id} className="li" style={{ gridTemplateColumns: "minmax(0,1fr) auto", textAlign: "left" }} onClick={() => ensenar(p)}>
-                <b>{p.nombre}</b><span>{fmtMoney(p.precio)}</span>
-              </button>
-            ))}
-          </div>
-          <button className="btn full" style={{ marginTop: 12 }} onClick={() => setNuevoCod(null)}>Cancelar</button>
-        </Modal>
-      )}
+      {modalCodigo}
     </div>
   );
 }
@@ -253,6 +274,17 @@ export function Pedido({ productos, onGuardado, toast }) {
   const [leyendo, setLeyendo] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const activos = productos.filter((p) => p.activo);
+  // Lector: cada producto escaneado suma 1 unidad al pedido
+  const sumar = (p) => {
+    setLineas((ls) => {
+      const base = (ls || []).filter((l) => l.producto_id || l.cantidad || l.texto);
+      const i = base.findIndex((l) => l.producto_id === p.id);
+      if (i >= 0) return base.map((l, j) => (j === i ? { ...l, cantidad: l.cantidad + 1 } : l));
+      return [...base, { ...lineaVacia(), producto_id: p.id, cantidad: 1, costo: p.costo || 0 }];
+    });
+    toast(`+1 ${p.nombre}`);
+  };
+  const { modal: modalCodigo } = useEscaner(activos, sumar, toast, !leyendo && !guardando);
 
   const leer = async () => {
     setLeyendo(true); setMsg("Leyendo la factura… puede tardar un minuto.");
@@ -314,6 +346,8 @@ export function Pedido({ productos, onGuardado, toast }) {
         <button className="btn pri big" disabled={!fotos.length || leyendo} onClick={leer}>{leyendo ? "Leyendo…" : "Leer factura"}</button>
       </div>
       {msg && <p className="muted">{msg}</p>}
+      <p className="muted">🔫 ¿Tiene el lector? Escanee cada producto que llegó: cada escaneo suma 1 unidad.</p>
+      {modalCodigo}
     </section>
   );
 
@@ -321,7 +355,9 @@ export function Pedido({ productos, onGuardado, toast }) {
     <section style={{ maxWidth: 900, margin: "0 auto" }}>
       <h2>Revise el pedido</h2>
       <p className="muted">Corrija lo que esté mal. La cantidad es en <b>unidades</b> y el costo es <b>por unidad</b>.
-        Lo que asigne aquí <b>se recuerda</b>: la próxima factura ya lo trae asignado.</p>
+        Lo que asigne aquí <b>se recuerda</b>: la próxima factura ya lo trae asignado.
+        Con el lector, cada producto escaneado <b>suma 1 unidad</b>.</p>
+      {modalCodigo}
       {lineas.some((l) => l.texto) && (
         <p className="chip fija" style={{ fontSize: 15, padding: "6px 12px" }}>
           {lineas.filter((l) => l.aprendido).length} de {lineas.filter((l) => l.texto).length} productos reconocidos por facturas anteriores
@@ -373,6 +409,9 @@ export function Inventario({ productos, perfil, onCambio, toast }) {
   const [conteo, setConteo] = useState(false);
   const admin = perfil.rol === "admin";
   const activos = productos.filter((p) => p.activo);
+  const { modal: modalCodigo } = useEscaner(activos, (p) => {
+    if (admin) setEd({ ...p }); else toast(`${p.nombre}: quedan ${p.stock} · ${fmtMoney(p.precio)}`);
+  }, toast, !conteo && !ed);
   if (conteo) return <Conteo productos={activos} toast={toast} onSalir={() => { setConteo(false); onCambio(); }} />;
   const bajos = activos.filter((p) => p.stock <= 3).length;
   const sinCosto = activos.filter((p) => p.costo == null).length;
@@ -389,6 +428,7 @@ export function Inventario({ productos, perfil, onCambio, toast }) {
         <div className="kpi"><small>Sin costo cargado</small><b>{sinCosto}</b></div>
         <div className="kpi"><small>Valor del inventario (a costo)</small><b>{fmtMoney(valor)}</b></div>
       </div>
+      <p className="muted">🔫 Con el lector: escanee un producto para {admin ? "abrirlo" : "ver cuántas quedan"}. Si es nuevo, le pregunta qué producto es y lo aprende.</p>
       {!admin && <p className="muted">Para corregir precios o unidades, avísele al administrador. Los pedidos nuevos se cargan en "Recibir pedido".</p>}
       <div className="row" style={{ marginBottom: 10 }}>
         <input className="in grow" type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -420,6 +460,7 @@ export function Inventario({ productos, perfil, onCambio, toast }) {
         </div>
       ))}
       {!grupos.length && <p className="empty">{activos.length ? "No hay productos con ese filtro." : "Cargando productos…"}</p>}
+      {modalCodigo}
       {ed && <EditarProducto p={ed} perfil={perfil} productos={productos} onClose={() => setEd(null)} onListo={() => { setEd(null); onCambio(); }} toast={toast} />}
     </section>
   );
@@ -435,6 +476,13 @@ function Conteo({ productos, toast, onSalir }) {
     return p && ((v.stock !== undefined && v.stock !== p.stock) || (v.costo !== undefined && v.costo !== (p.costo ?? 0)));
   });
   const poner = (id, k, v) => setVals((o) => ({ ...o, [id]: { ...o[id], [k]: v } }));
+  // Lector: cada escaneo suma 1 a lo contado de ese producto (empieza en 0)
+  const [ultimo, setUltimo] = useState(null);
+  const { modal: modalCodigo } = useEscaner(productos, (p) => {
+    const n = (vals[p.id]?.stock ?? 0) + 1;
+    poner(p.id, "stock", n); setUltimo(p.id); toast(`${p.nombre}: ${n}`);
+    setTimeout(() => document.getElementById("cnt-" + p.id)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+  }, toast);
   const guardar = async () => {
     setGuardando(true);
     let ok = 0;
@@ -458,7 +506,9 @@ function Conteo({ productos, toast, onSalir }) {
         <button className="btn" onClick={() => (cambiados.length ? confirm("¿Salir sin guardar?") : true) && onSalir()}>Salir</button>
         <button className="btn ok" disabled={!cambiados.length || guardando} onClick={guardar}>{guardando ? "Guardando…" : `Guardar (${cambiados.length})`}</button>
       </div>
-      <p className="muted">Escriba lo que contó y el costo por unidad. Solo se guardan los productos que cambie. Deje en blanco lo que no quiera cambiar.</p>
+      <p className="muted">Escriba lo que contó y el costo por unidad. Solo se guardan los productos que cambie. Deje en blanco lo que no quiera cambiar.
+        <br />🔫 Con el lector: escanee cada unidad que cuente; cada escaneo suma 1 a ese producto.</p>
+      {modalCodigo}
       <input className="in" style={{ marginBottom: 10 }} type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
       {CATS.map((cat) => {
         const ps = lista.filter((p) => p.categoria === cat);
@@ -471,7 +521,8 @@ function Conteo({ productos, toast, onSalir }) {
               {ps.map((p) => {
                 const v = vals[p.id] || {};
                 return (
-                  <div key={p.id} className={"conteo" + (v.stock !== undefined || v.costo !== undefined ? " cambiado" : "")}>
+                  <div key={p.id} id={"cnt-" + p.id} className={"conteo" + (v.stock !== undefined || v.costo !== undefined ? " cambiado" : "")}
+                    style={ultimo === p.id ? { outline: "3px solid var(--or)", outlineOffset: 2, borderRadius: 10 } : undefined}>
                     <span><b>{p.nombre}</b><small>Sistema: {p.stock} und{p.costo != null ? ` · costo ${fmtMoney(p.costo)}` : ""}</small></span>
                     <input className="in" inputMode="numeric" placeholder={String(p.stock)} value={v.stock ?? ""}
                       onChange={(e) => { const t = e.target.value.replace(/\D/g, ""); poner(p.id, "stock", t === "" ? undefined : parseInt(t, 10)); }} />
