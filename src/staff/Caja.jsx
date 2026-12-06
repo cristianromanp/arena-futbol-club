@@ -200,6 +200,8 @@ async function comprimir(file) {
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL("image/jpeg", 0.85).split(",")[1];
 }
+// Nombre de la factura normalizado, para recordar equivalencias ("POWERADE MORA 500ML" = "powerade mora 500ml")
+const normTexto = (s) => norm(s).replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
 const lineaVacia = () => ({ texto: "", producto_id: "", cantidad: 0, costo: 0, duda: "", nuevo: { nombre: "", precio: 0, categoria: "Paquetes" } });
 
 export function Pedido({ productos, onGuardado, toast }) {
@@ -214,11 +216,18 @@ export function Pedido({ productos, onGuardado, toast }) {
   const leer = async () => {
     setLeyendo(true); setMsg("Leyendo la factura… puede tardar un minuto.");
     try {
-      const imagenes = await Promise.all(fotos.map(comprimir));
-      const r = await funcion("leer-factura", { imagenes, productos: activos.map((p) => ({ id: p.id, nombre: p.nombre })) });
-      const ls = (r.lineas || []).map((l) => ({ ...lineaVacia(), texto: String(l.texto || ""), producto_id: productos.some((p) => p.id === l.producto_id) ? l.producto_id : "",
+      const [imagenes, alias] = await Promise.all([Promise.all(fotos.map(comprimir)), rest("factura_alias?select=texto,producto_id&order=veces.desc&limit=1000").catch(() => [])]);
+      const aprendido = Object.fromEntries((alias || []).map((a) => [a.texto, a.producto_id]));
+      const r = await funcion("leer-factura", { imagenes, productos: activos.map((p) => ({ id: p.id, nombre: p.nombre })),
+        aprendidos: (alias || []).slice(0, 300).map((a) => ({ texto: a.texto, producto_id: a.producto_id })) });
+      const existe = (id) => productos.some((p) => p.id === id && p.activo);
+      const ls = (r.lineas || []).map((l) => {
+        const conocido = aprendido[normTexto(l.texto || "")];
+        return { ...lineaVacia(), texto: String(l.texto || ""), aprendido: !!(conocido && existe(conocido)),
+        producto_id: conocido && existe(conocido) ? conocido : existe(l.producto_id) ? l.producto_id : "",
         cantidad: Math.max(0, Math.round(Number(l.cantidad) || 0)), costo: Math.max(0, Math.round(Number(l.costo) || 0)), duda: l.duda ? String(l.duda) : "",
-        nuevo: { nombre: String(l.texto || ""), precio: 0, categoria: "Paquetes" } }));
+        nuevo: { nombre: String(l.texto || ""), precio: 0, categoria: "Paquetes" } };
+      });
       if (!ls.length) { setMsg("No se encontraron productos en la foto. Tome una foto más clara o escriba el pedido a mano."); return; }
       setProveedor(String(r.proveedor || "")); setLineas(ls); setMsg("");
     } catch (e) {
@@ -243,7 +252,8 @@ export function Pedido({ productos, onGuardado, toast }) {
           l.producto_id = id;
         }
       }
-      await rpc("registrar_pedido", { p: { proveedor: proveedor.trim(), total, items: ls.map((l) => ({ producto_id: l.producto_id, nombre: productos.find((p) => p.id === l.producto_id)?.nombre || l.nuevo.nombre, cantidad: l.cantidad, costo: l.costo || null })) } });
+      await rpc("registrar_pedido", { p: { proveedor: proveedor.trim(), total, items: ls.map((l) => ({ producto_id: l.producto_id, nombre: productos.find((p) => p.id === l.producto_id)?.nombre || l.nuevo.nombre, cantidad: l.cantidad, costo: l.costo || null,
+        texto: l.texto || null, texto_norm: l.texto ? normTexto(l.texto) : null })) } });
       toast("Pedido guardado. El inventario ya se actualizó ✓");
       setFotos([]); setLineas(null); setProveedor(""); onGuardado();
     } catch (e) { toast("No se pudo guardar el pedido: " + e.message, true); }
@@ -269,16 +279,22 @@ export function Pedido({ productos, onGuardado, toast }) {
   return (
     <section style={{ maxWidth: 900, margin: "0 auto" }}>
       <h2>Revise el pedido</h2>
-      <p className="muted">Corrija lo que esté mal. La cantidad es en <b>unidades</b> y el costo es <b>por unidad</b>.</p>
+      <p className="muted">Corrija lo que esté mal. La cantidad es en <b>unidades</b> y el costo es <b>por unidad</b>.
+        Lo que asigne aquí <b>se recuerda</b>: la próxima factura ya lo trae asignado.</p>
+      {lineas.some((l) => l.texto) && (
+        <p className="chip fija" style={{ fontSize: 15, padding: "6px 12px" }}>
+          {lineas.filter((l) => l.aprendido).length} de {lineas.filter((l) => l.texto).length} productos reconocidos por facturas anteriores
+        </p>
+      )}
       <label className="lb">Proveedor</label>
       <input className="in" value={proveedor} onChange={(e) => setProveedor(e.target.value)} />
       <div style={{ marginTop: 12 }}>
         {lineas.map((l, i) => (
           <div className="rl" key={i}>
-            {l.texto && <div className="muted">En la factura: {l.texto}</div>}
+            {l.texto && <div className="muted">En la factura: <b>{l.texto}</b> {l.aprendido ? <span className="chip fija">Reconocido ✓</span> : !l.producto_id ? <span className="chip diaria">Asígnelo una vez</span> : null}</div>}
             <div className="f">
               <div><label>Producto</label>
-                <select className="in" value={l.producto_id} onChange={(e) => cambiar(i, "producto_id", e.target.value)}>
+                <select className="in" value={l.producto_id} onChange={(e) => { cambiar(i, "producto_id", e.target.value); cambiar(i, "aprendido", false); }}>
                   <option value="">➕ Producto nuevo</option>
                   {activos.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
                 </select></div>

@@ -40,12 +40,13 @@ async function atender(req: Request): Promise<Response> {
   if (!key) return json({ error: "Falta configurar la clave de Claude (ANTHROPIC_API_KEY)" }, 500);
 
   // 2) Datos de la página
-  let body: { imagenes?: string[]; productos?: { id: string; nombre: string }[] };
+  let body: { imagenes?: string[]; productos?: { id: string; nombre: string }[]; aprendidos?: { texto: string; producto_id: string }[] };
   try { body = await req.json(); } catch { return json({ error: "Datos inválidos" }, 400); }
   const imagenes = (body.imagenes ?? []).filter((x) => typeof x === "string").slice(0, 5);
   if (!imagenes.length) return json({ error: "No llegó ninguna foto" }, 400);
   if (imagenes.some((x) => x.length > 6_000_000)) return json({ error: "La foto es demasiado grande" }, 413);
   const lista = (body.productos ?? []).slice(0, 500).map((p) => `${String(p.id).slice(0, 40)} | ${String(p.nombre).slice(0, 80)}`).join("\n");
+  const aprendidos = (body.aprendidos ?? []).slice(0, 300).map((a) => `${String(a.texto).slice(0, 120)} => ${String(a.producto_id).slice(0, 40)}`).join("\n");
 
   const instrucciones = `Estas fotos son una factura de un proveedor de la cafetería de un complejo deportivo en Colombia (precios en pesos colombianos).
 Lea cada producto de la factura y responda SOLO con un JSON con esta forma, sin texto antes ni después:
@@ -56,7 +57,10 @@ Reglas:
 - "producto_id": busque el producto en la lista de la cafetería y ponga su id solo si es claramente el mismo producto (mismo sabor y tamaño). Si no está, ponga null.
 - Si algo no se lee bien, dígalo en "duda" en pocas palabras.
 Lista de productos de la cafetería (id | nombre):
-${lista}`;
+${lista}${aprendidos ? `
+
+Equivalencias confirmadas en facturas anteriores (nombre en la factura, en minúsculas => id). Úselas cuando el nombre sea el mismo o casi igual:
+${aprendidos}` : ""}`;
 
   // 3) Claude
   const r = await fetch("https://api.anthropic.com/v1/messages", {
