@@ -101,7 +101,7 @@ function Panel({ perfil, onSalir }) {
         {tab === "dia" && <Dia canchas={canchas} tarifas={tarifas} perfil={perfil} cobradas={cobradas} toast={toast}
           onCobrar={(r, fecha) => { setCarrito((c) => (c.some((l) => l.key === "r" + r.id + fecha) ? c : [...c, lineaCancha(r, fecha, tarifas)])); setTab("vender"); }}
           onNueva={(p) => { setPrevio(p); setTab("nueva"); }} />}
-        {tab === "vender" && caja && <Vender productos={productos} tarifas={tarifas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
+        {tab === "vender" && caja && <Vender perfil={perfil} productos={productos} tarifas={tarifas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
           onVendido={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "nueva" && <NuevaReserva key={JSON.stringify(previo)} canchas={canchas} tarifas={tarifas} perfil={perfil} previo={previo} toast={toast}
           onListo={() => setTab("dia")} />}

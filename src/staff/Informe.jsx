@@ -26,6 +26,7 @@ export function Informe() {
   const d = useMemo(() => {
     const porCancha = {}, porHora = {}, porProducto = {}, porDia = {}, porTipo = {};
     for (const v of ventas) {
+      if (v.metodo === "cortesia") continue; // las cortesías van en su propia tabla
       porDia[v.fecha] = (porDia[v.fecha] || 0) + v.total;
       for (const i of v.items || []) {
         const sub = (i.precio || 0) * (i.cantidad || 0);
@@ -47,6 +48,8 @@ export function Informe() {
   }, [ventas]);
 
   const maxHora = Math.max(1, ...d.porHora.map(([, x]) => x.horas));
+  const cortesias = ventas.filter((v) => v.metodo === "cortesia");
+  const detalle = (v) => (v.items || []).map((i) => (i.tipo === "cancha" ? i.nombre : `${i.cantidad} × ${i.nombre}`)).join(", ");
   const difCierres = cierres.reduce((a, c) => a + c.diferencia, 0);
 
   const descargar = () => {
@@ -54,12 +57,13 @@ export function Informe() {
     const filas = [
       [`Informe Arena Fútbol Club ${mes}`], [],
       ["Resumen"], ["Total vendido", d.r.total], ["Canchas", d.r.canchas], ["Cafetería", d.r.cafeteria], ["Ganancia cafetería (productos con costo)", d.r.ganancia],
-      ["Efectivo", d.r.efectivo], ["Bold / QR", d.r.bold], ["Horas gratis por bono", d.r.bonos], ["Diferencia acumulada en cierres", difCierres], [],
+      ["Efectivo", d.r.efectivo], ["Bold / QR", d.r.bold], ["Horas gratis por bono", d.r.bonos], ["Cortesías (valor a precio de venta)", d.r.cortesias], ["Costo de las cortesías", d.r.costoCortesias], ["Diferencia acumulada en cierres", difCierres], [],
       ["Canchas", "Horas", "Valor", "Horas gratis"], ...d.porCancha.map(([k, x]) => [k, x.horas, x.valor, x.gratis]), [],
       ["Hora", "Horas vendidas", "Valor"], ...d.porHora.map(([k, x]) => [k, x.horas, x.valor]), [],
       ["Tipo de reserva", "Horas", "Valor"], ...d.porTipo.map(([k, x]) => [k, x.horas, x.valor]), [],
       ["Producto", "Unidades", "Valor", "Ganancia"], ...d.porProducto.map(([k, x]) => [k, x.unidades, x.valor, x.sinCosto ? "sin costo" : x.ganancia]), [],
       ["Día", "Vendido"], ...d.porDia.map(([k, v]) => [k, v]), [],
+      ["Cortesías: fecha", "qué", "valor", "autorizó", "motivo"], ...cortesias.map((v) => [v.fecha, detalle(v), v.total, v.autorizado_nombre, v.motivo]), [],
       ["Cierre", "Quién", "Base", "Efectivo ventas", "Bold", "Contado", "Diferencia"], ...cierres.map((c) => [c.fecha, c.quien, c.base, c.efectivo_ventas, c.bold_ventas, c.contado, c.diferencia]), [],
       ["Ventas: fecha", "hora", "método", "total", "efectivo", "bold", "detalle"],
       ...ventas.map((v) => [v.fecha, new Date(v.creado_en).toLocaleTimeString("es-CO"), v.metodo, v.total, v.efectivo, v.bold, (v.items || []).map((i) => `${i.cantidad}x ${i.nombre}`).join(" | ")]),
@@ -85,6 +89,7 @@ export function Informe() {
         <div className="kpi"><small>Cafetería</small><b>{fmtMoney(d.r.cafeteria)}</b></div>
         <div className="kpi"><small>Ganancia cafetería{d.r.sinCosto ? " *" : ""}</small><b>{fmtMoney(d.r.ganancia)}</b></div>
         <div className="kpi"><small>Horas gratis por bono</small><b>{d.r.bonos}</b></div>
+        <div className="kpi"><small>Cortesías ({d.r.nCortesias})</small><b style={{ color: "var(--pur)" }}>{fmtMoney(d.r.cortesias)}</b></div>
         <div className="kpi"><small>Diferencia en cierres</small><b style={{ color: difCierres < 0 ? "var(--bad)" : undefined }}>{fmtMoney(difCierres)}</b></div>
       </div>
       <div className="cols2">
@@ -103,6 +108,12 @@ export function Informe() {
           <h2>Cafetería: lo más vendido</h2>
           <table className="tabla"><thead><tr><th>Producto</th><th className="n">Unid.</th><th className="n">Valor</th><th className="n">Ganancia</th></tr></thead>
             <tbody>{d.porProducto.slice(0, 15).map(([k, x]) => <tr key={k}><td>{k}</td><td className="n">{x.unidades}</td><td className="n">{fmtMoney(x.valor)}</td><td className="n">{x.sinCosto ? "—" : fmtMoney(x.ganancia)}</td></tr>)}</tbody></table>
+        </div>
+        <div className="card">
+          <h2>Cortesías</h2>
+          <table className="tabla"><thead><tr><th>Día</th><th>Qué</th><th className="n">Valor</th><th>Autorizó / motivo</th></tr></thead>
+            <tbody>{cortesias.map((v) => <tr key={v.id}><td>{v.fecha.slice(5)}</td><td>{detalle(v)}</td><td className="n">{fmtMoney(v.total)}</td><td>{v.autorizado_nombre}<br /><span className="muted">{v.motivo}</span></td></tr>)}</tbody></table>
+          {!cortesias.length && <p className="empty">No hubo cortesías este mes.</p>}
         </div>
         <div className="card">
           <h2>Cierres de caja</h2>

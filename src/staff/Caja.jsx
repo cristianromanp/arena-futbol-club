@@ -7,7 +7,7 @@ const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
 
 // ---------- Vender ----------
-export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVendido, toast }) {
+export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
   const [cat, setCat] = useState("Canchas");
   const [q, setQ] = useState("");
   const [hoy, setHoy] = useState([]);
@@ -85,9 +85,14 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
             <button className="btn dark wide" disabled={!carrito.length} onClick={() => setPago("dividido")}>Dividido: efectivo + Bold</button>
           </div>
         )}
+        {carrito.length > 0 && total > 0 && (
+          <button className="btn full" style={{ marginTop: 10, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>
+        )}
         {carrito.length > 0 && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
       </aside>
-      {pago && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
+      {pago && pago !== "cortesia" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
+      {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
+        onListo={() => { setCarrito([]); setPago(null); onVendido(); }} />}
     </div>
   );
 }
@@ -138,6 +143,50 @@ function Pago({ modo, total, onClose, onConfirmar, toast }) {
         <div className="two" style={{ marginTop: 12 }}><button className="btn" onClick={onClose}>Volver</button>
           <button className="btn dark big" disabled={!(bold > 0 && bold < total && okEf && llego) || ocupado} onClick={() => confirmar("dividido", recibido, bold)}>Confirmar venta</button></div>
       </>)}
+    </Modal>
+  );
+}
+
+// ---------- Cortesía: regalo autorizado por Cristian o Daniela ----------
+function Cortesia({ carrito, total, perfil, toast, onClose, onListo }) {
+  const [quienes, setQuienes] = useState([]);
+  const [autoriza, setAutoriza] = useState(perfil.rol === "admin" ? perfil.usuario : "");
+  const [clave, setClave] = useState("");
+  const [motivo, setMotivo] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  useCada(async () => { try { setQuienes(await rpc("autorizadores") || []); } catch { /* reintenta */ } }, 600000, []);
+  const necesitaClave = autoriza && autoriza !== perfil.usuario;
+  const listo = autoriza && motivo.trim().length >= 3 && (!necesitaClave || clave.length >= 6);
+  const registrar = async () => {
+    setOcupado(true);
+    try {
+      const items = carrito.map(({ key, ex, ...it }) => it);
+      await funcion("cortesia", { items, motivo: motivo.trim(), autoriza, clave: necesitaClave ? clave : undefined });
+      toast("Cortesía registrada ✓"); onListo();
+    } catch (e) { toast(e.message, true); setOcupado(false); }
+  };
+  return (
+    <Modal onClose={onClose}>
+      <h3>Cortesía</h3>
+      <p className="muted">Sale del inventario pero no entra dinero. Queda registrado quién la autorizó y por qué.</p>
+      <ul className="calc">{carrito.map((l) => <li key={l.key}><span>{l.tipo === "cancha" ? l.nombre : `${l.cantidad} × ${l.nombre}`}</span><b>{fmtMoney(l.precio * l.cantidad)}</b></li>)}
+        <li><span><b>Valor regalado</b></span><b>{fmtMoney(total)}</b></li></ul>
+      <label className="lb">¿Para quién o por qué?</label>
+      <input className="in" placeholder="Ej.: hidratación equipo Dep Pasto, premio torneo, cliente molesto…" value={motivo} onChange={(e) => setMotivo(e.target.value)} autoFocus />
+      <label className="lb">¿Quién autoriza?</label>
+      <div className="pills">
+        {quienes.map((q) => <button key={q.usuario} className="pill" aria-pressed={autoriza === q.usuario} onClick={() => { setAutoriza(q.usuario); setClave(""); }}>{q.nombre}</button>)}
+        {!quienes.length && <span className="muted">Cargando…</span>}
+      </div>
+      {necesitaClave && (<>
+        <label className="lb">Clave de {quienes.find((q) => q.usuario === autoriza)?.nombre || "quien autoriza"}</label>
+        <input className="in" type="password" autoComplete="off" value={clave} onChange={(e) => setClave(e.target.value)} />
+        <p className="muted">La escribe la persona que autoriza. No se guarda en la tablet.</p>
+      </>)}
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn big" style={{ background: "var(--pur)", color: "#fff" }} disabled={!listo || ocupado} onClick={registrar}>{ocupado ? "Registrando…" : "Registrar cortesía"}</button>
+      </div>
     </Modal>
   );
 }
@@ -414,8 +463,14 @@ function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
 
 // ---------- Cuentas de un grupo de ventas ----------
 export function resumen(ventas) {
-  const r = { total: 0, efectivo: 0, bold: 0, canchas: 0, cafeteria: 0, ganancia: 0, sinCosto: false, bonos: 0 };
+  const r = { total: 0, efectivo: 0, bold: 0, canchas: 0, cafeteria: 0, ganancia: 0, sinCosto: false, bonos: 0, cortesias: 0, costoCortesias: 0, nCortesias: 0 };
   for (const v of ventas) {
+    if (v.metodo === "cortesia") {
+      // Regalos: no son ingreso; se cuentan aparte (valor a precio de venta y lo que costaron)
+      r.cortesias += v.total; r.nCortesias++;
+      for (const i of v.items || []) if (i.tipo !== "cancha" && i.costo != null) r.costoCortesias += i.costo * i.cantidad;
+      continue;
+    }
     r.total += v.total; r.efectivo += v.efectivo; r.bold += v.bold;
     for (const i of v.items || []) {
       const sub = (i.precio || 0) * (i.cantidad || 0);
@@ -425,7 +480,7 @@ export function resumen(ventas) {
   }
   return r;
 }
-const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro", "bad"] };
+const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro (bono)", "bad"], cortesia: ["Cortesía", "especial"] };
 
 export function VentasDia({ ventas, onAnulada, toast, perfil }) {
   const [conf, setConf] = useState(null);
@@ -439,6 +494,7 @@ export function VentasDia({ ventas, onAnulada, toast, perfil }) {
         <div className="kpi"><small>Efectivo</small><b>{fmtMoney(r.efectivo)}</b></div>
         <div className="kpi"><small>Bold / QR</small><b>{fmtMoney(r.bold)}</b></div>
         <div className="kpi"><small>Ganancia cafetería{r.sinCosto ? " *" : ""}</small><b>{fmtMoney(r.ganancia)}</b></div>
+        {r.nCortesias > 0 && <div className="kpi"><small>Cortesías ({r.nCortesias})</small><b style={{ color: "var(--pur)" }}>{fmtMoney(r.cortesias)}</b></div>}
       </div>
       {r.sinCosto && <p className="muted">* Algunos productos todavía no tienen costo, así que no cuentan en la ganancia.</p>}
       <div className="list">
@@ -446,7 +502,8 @@ export function VentasDia({ ventas, onAnulada, toast, perfil }) {
           <div className="li" key={v.id}>
             <span className="t">{new Date(v.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</span>
             <div>{(v.items || []).map((i) => (i.tipo === "cancha" ? i.nombre : `${i.cantidad} × ${i.nombre}`)).join(", ")}<br />
-              <span className={"chip " + METODO[v.metodo][1]}>{METODO[v.metodo][0]}{v.metodo === "dividido" ? `: ${fmtMoney(v.efectivo)} efectivo + ${fmtMoney(v.bold)} Bold` : ""}</span></div>
+              <span className={"chip " + METODO[v.metodo][1]}>{METODO[v.metodo][0]}{v.metodo === "dividido" ? `: ${fmtMoney(v.efectivo)} efectivo + ${fmtMoney(v.bold)} Bold` : ""}{v.metodo === "cortesia" ? ` · autorizó ${v.autorizado_nombre}` : ""}</span>
+              {v.motivo && <div className="muted">Motivo: {v.motivo}</div>}</div>
             <div className="r">{fmtMoney(v.total)}{perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
           </div>
         )) : <p className="empty">Todavía no hay ventas hoy.</p>}
