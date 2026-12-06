@@ -15,10 +15,33 @@ export function Equipo({ perfil, toast }) {
   const [clave, setClave] = useState(null);
   const cargar = async () => { try { setGente(await rest("perfiles?order=nombre.asc") || []); } catch { /* reintenta */ } };
   useCada(cargar, 60000, []);
-  const [canal, setCanal] = useState("");
-  useCada(async () => { try { const r = await rest("ajustes?clave=eq.ntfy_canal&select=valor"); setCanal(r?.[0]?.valor || ""); } catch { /* nada */ } }, 600000, []);
+  const [destinos, setDestinos] = useState([]);
+  const [tgToken, setTgToken] = useState("");
+  const [buscando, setBuscando] = useState(false);
+  const cargarDestinos = async () => { try { setDestinos(await rest("avisos_destinos?order=creado_en.asc") || []); } catch { /* nada */ } };
+  useCada(cargarDestinos, 600000, []);
+  const guardarTg = async () => {
+    try { await rpc("guardar_token_telegram", { p_token: tgToken }); setTgToken(""); toast("Bot guardado ✓"); verEstado(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const buscarTg = async () => {
+    setBuscando(true);
+    try {
+      await rpc("telegram_buscar", {});
+      let r = null;
+      for (let i = 0; i < 8 && !r?.listo; i++) { await new Promise((ok) => setTimeout(ok, 1500)); r = await rpc("telegram_guardar_chats", {}); }
+      if (!r?.listo) toast("Telegram no respondió. Intente otra vez.", true);
+      else if (r.error) toast("Error de Telegram: " + r.error, true);
+      else toast(r.nuevos ? `${r.nuevos} persona(s) agregada(s) ✓` : "No hay nadie nuevo. ¿Ya tocó Iniciar y escribió algo al bot?");
+      cargarDestinos();
+    } catch (e) { toast(e.message, true); }
+    finally { setBuscando(false); }
+  };
+  const cambiarDestino = async (d) => {
+    try { await rest(`avisos_destinos?chat_id=eq.${d.chat_id}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ activo: !d.activo }) }); cargarDestinos(); }
+    catch (e) { toast(e.message, true); }
+  };
   const [estado, setEstado] = useState(null);
-  const [token, setToken] = useState("");
   const verEstado = async () => { try { setEstado(await rpc("estado_avisos", {})); } catch { /* nada */ } };
   useCada(verEstado, 600000, []);
   const probar = async () => {
@@ -30,10 +53,6 @@ export function Equipo({ perfil, toast }) {
         else toast("El aviso no salió: " + (e?.ultimo?.error || "sin respuesta"), true);
       }, 4000);
     } catch (e) { toast(e.message, true); }
-  };
-  const guardarToken = async () => {
-    try { await rpc("guardar_token_avisos", { p_token: token }); setToken(""); toast("Cuenta de avisos guardada ✓"); verEstado(); }
-    catch (e) { toast(e.message, true); }
   };
 
   const accion = async (body, ok) => {
@@ -69,28 +88,33 @@ export function Equipo({ perfil, toast }) {
       <p className="muted" style={{ marginTop: 10 }}>Si alguien se va, desactívelo: no podrá volver a entrar, pero sus ventas y reservas quedan guardadas.</p>
 
       <div className="card" style={{ marginTop: 18, padding: 14 }}>
-        <h3 style={{ marginTop: 0 }}>📲 Avisos al celular</h3>
-        <p className="muted" style={{ marginTop: 0 }}>Cuando un cliente reserva por la página, suena un aviso en el celular aunque esté guardado.</p>
-        <ol style={{ paddingLeft: 20, lineHeight: 1.6 }}>
-          <li>Instalar la app <b>ntfy</b> (Play Store o App Store).</li>
-          <li>Tocar <b>+</b> (Suscribirse) y escribir este canal: <b style={{ userSelect: "all" }}>{canal || "…"}</b></li>
-          <li>Permitir notificaciones.</li>
-        </ol>
-        <p className="muted">No comparta el nombre del canal: quien lo tenga ve los avisos.</p>
-        <button className="btn pri" onClick={probar}>Enviar aviso de prueba</button>
-        {estado?.ultimo && (
-          <p className="muted" style={{ marginTop: 10 }}>
-            Último aviso: {estado.ultimo.codigo === 200 ? "salió bien ✓" : `no salió (${estado.ultimo.codigo})`}
-          </p>
+        <h3 style={{ marginTop: 0 }}>📲 Avisos de reservas por Telegram</h3>
+        <p className="muted" style={{ marginTop: 0 }}>Cuando un cliente reserva por la página, llega un mensaje de Telegram con sonido aunque el celular esté guardado.</p>
+        {!estado?.con_bot ? (
+          <>
+            <p><b>1.</b> Pegue aquí el token del bot que le dio BotFather:</p>
+            <div className="row">
+              <input className="in grow" autoCapitalize="none" autoComplete="off" placeholder="123456789:AA…" value={tgToken} onChange={(e) => setTgToken(e.target.value.trim())} />
+              <button className="btn pri" disabled={!/^\d{6,12}:[\w-]{30,}$/.test(tgToken)} onClick={guardarTg}>Guardar</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={{ marginBottom: 6 }}><b>Para agregar a alguien</b> (Sebastián, la tablet…): en su Telegram abre el bot, toca <b>Iniciar</b> y escribe cualquier cosa. Luego toque:</p>
+            <button className="btn" onClick={buscarTg} disabled={buscando}>{buscando ? "Buscando…" : "Buscar quién le escribió al bot"}</button>
+            <div className="list" style={{ marginTop: 10 }}>
+              {destinos.map((d) => (
+                <div className="li" key={d.chat_id} style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>
+                  <span><b>{d.nombre || "Sin nombre"}</b> {d.activo ? <span className="chip fija">Recibe avisos</span> : <span className="chip bad">Pausado</span>}</span>
+                  <button className="btn" onClick={() => cambiarDestino(d)}>{d.activo ? "Pausar" : "Activar"}</button>
+                </div>
+              ))}
+              {!destinos.length && <p className="empty">Todavía nadie recibe avisos.</p>}
+            </div>
+            <button className="btn pri" style={{ marginTop: 10 }} disabled={!destinos.some((d) => d.activo)} onClick={probar}>Enviar aviso de prueba</button>
+            {estado?.ultimo && <p className="muted" style={{ marginTop: 10 }}>Último aviso: {estado.ultimo.codigo === 200 ? "salió bien ✓" : `no salió (${estado.ultimo.codigo})`}</p>}
+          </>
         )}
-        <details style={{ marginTop: 12 }}>
-          <summary className="link">Cuenta de ntfy {estado?.con_cuenta ? "· conectada ✓" : "· sin conectar"}</summary>
-          <p className="muted">Pegue aquí el token de la cuenta gratis de ntfy.sh (empieza por tk_). Con la cuenta, los avisos no se bloquean por límite diario. Por seguridad no se vuelve a mostrar.</p>
-          <div className="row">
-            <input className="in grow" autoCapitalize="none" autoComplete="off" placeholder="tk_…" value={token} onChange={(e) => setToken(e.target.value.trim())} />
-            <button className="btn" disabled={!/^tk_[A-Za-z0-9]{10,}$/.test(token)} onClick={guardarToken}>Guardar</button>
-          </div>
-        </details>
       </div>
       {nuevo && (
         <Modal onClose={() => setNuevo(null)}>
