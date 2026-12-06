@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { ChevronLeft, ChevronRight, Check, Clock, Users, Zap, MapPin, Gift } from "lucide-react";
+import "./publica.css";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, ymd, fmtMoney, horaBonita } from "./lib/api.js";
 
-// ---- Conexión a Supabase (vía REST, sin librería adicional) ----
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./lib/api.js";
-
+// Página pública de reservas: el cliente ve todas las canchas y horas del día y toca la que quiere.
+// Llama a Supabase siempre como público (sin la sesión del equipo).
 async function sb(path, options = {}) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
     ...options,
@@ -12,660 +12,283 @@ async function sb(path, options = {}) {
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
       "Content-Type": "application/json",
       Prefer: options.prefer || "return=representation",
-      ...(options.headers || {}),
     },
   });
   if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Error Supabase (${res.status}): ${txt}`);
+    const t = await res.text();
+    let m = t;
+    try { m = JSON.parse(t).message || t; } catch { /* texto */ }
+    throw new Error(m);
   }
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
+  const t = await res.text();
+  return t ? JSON.parse(t) : null;
 }
 
-// Paleta de marca Arena Fútbol Club: naranja + negro/azul oscuro + blanco
-const COLORS = {
-  bg: "#0A0E14",
-  surface: "#12161F",
-  surfaceAlt: "#1B212C",
-  turf: "#F0631D", // naranja de marca — acciones principales
-  turfBright: "#FF7F3F",
-  flood: "#FFFFFF", // blanco — precios y destacados sobre fondo oscuro
-  line: "#2A3140",
-  textHi: "#F5F6F8",
-  textLo: "#8B93A3",
-  danger: "#E5644B",
-};
-
-const DIAS_CORTOS = ["d", "l", "m", "m", "j", "v", "s"];
-const MESES = [
-  "enero", "febrero", "marzo", "abril", "mayo", "junio",
-  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
-];
-
-function fmtMoney(v) {
-  return "$" + Number(v).toLocaleString("es-CO");
-}
-function toYMD(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-function buildMonthGrid(year, month) {
-  const first = new Date(year, month, 1);
-  const startWeekday = first.getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const cells = [];
-  for (let i = 0; i < startWeekday; i++) cells.push(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(year, month, d));
-  return cells;
-}
-function horaAMinutos(h) {
-  const [hh, mm] = h.split(":").map(Number);
-  return hh * 60 + mm;
-}
-const FRANJAS = Array.from({ length: 16 }, (_, i) => {
-  const h = 7 + i;
-  return `${String(h).padStart(2, "0")}:00`;
-});
-function precioParaHora(tarifas, formato, hora) {
-  const min = horaAMinutos(hora);
-  const t = tarifas.find(
-    (t) => t.formato === formato && min >= horaAMinutos(t.hora_inicio) && min < horaAMinutos(t.hora_fin)
-  );
-  return t ? t.precio : null;
-}
-
+const HORAS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+const DIAS_VISIBLES = 14;
 const JUEGOS_PARA_GRATIS = 10;
 const ABONO_SUGERIDO = 10000; // abono opcional para separar una reserva del día
+const hhmm = (h) => `${String(h).padStart(2, "0")}:00`;
+const min = (t) => { const [a, b] = String(t).split(":").map(Number); return a * 60 + (b || 0); };
+const precio = (tarifas, formato, h) => tarifas.find((t) => t.formato === formato && h * 60 >= min(t.hora_inicio) && h * 60 < min(t.hora_fin))?.precio ?? null;
+const corto = (n) => (n % 1000 === 0 ? `${n / 1000} mil` : fmtMoney(n));
+const DIAS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
 export default function BookingApp() {
-  const [step, setStep] = useState(1);
-  const [cargando, setCargando] = useState(true);
-  const [error, setError] = useState("");
+  const hoy = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
+  const dias = useMemo(() => Array.from({ length: DIAS_VISIBLES }, (_, i) => { const d = new Date(hoy); d.setDate(d.getDate() + i); return d; }), [hoy]);
 
   const [canchas, setCanchas] = useState([]);
   const [tarifas, setTarifas] = useState([]);
-  const [reservasDelDia, setReservasDelDia] = useState([]);
-  const [reservasFijas, setReservasFijas] = useState([]);
-  const [excepciones, setExcepciones] = useState(new Set()); // fijas que no se juegan ese día
+  const [fijas, setFijas] = useState([]);
+  const [delDia, setDelDia] = useState([]);
+  const [excepciones, setExcepciones] = useState(new Set());
+  const [cargando, setCargando] = useState(true);
+  const [cargandoDia, setCargandoDia] = useState(false);
+  const [error, setError] = useState("");
 
-  const today = useMemo(() => new Date(), []);
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
-  const [fecha, setFecha] = useState(null);
+  const [fecha, setFecha] = useState(dias[0]);
+  const [sel, setSel] = useState(null); // { cancha, h }
+  const [paso, setPaso] = useState("elegir"); // elegir | datos | listo
 
-  const [cancha, setCancha] = useState(null);
-  const [hora, setHora] = useState(null);
-
-  const [nombre, setNombre] = useState("");
   const [cedula, setCedula] = useState("");
+  const [nombre, setNombre] = useState("");
   const [telefono, setTelefono] = useState("");
-  const [fechaNacimiento, setFechaNacimiento] = useState("");
+  const [nacimiento, setNacimiento] = useState("");
+  const [clienteConocido, setClienteConocido] = useState(null); // null | { juegos, tieneCumple }
+  const [pago, setPago] = useState("cancha");
   const [guardando, setGuardando] = useState(false);
   const [codigo, setCodigo] = useState("");
-  const [pago, setPago] = useState("cancha"); // cancha | abono | total (opcional)
-
-  // Fidelización
-  const [juegosPagados, setJuegosPagados] = useState(null); // null = aún no consultado
-  const [consultandoCliente, setConsultandoCliente] = useState(false);
 
   useEffect(() => {
     (async () => {
       try {
         const [cs, ts, fj] = await Promise.all([
-          sb("canchas?activa=eq.true&order=nombre.asc"),
-          sb("tarifas?select=*"),
+          sb("canchas?activa=eq.true&order=orden.asc"),
+          sb("tarifas?select=formato,hora_inicio,hora_fin,precio"),
           sb("reservas?es_fija=eq.true&estado=eq.confirmada&select=id,cancha_id,hora,fecha"),
         ]);
-        setCanchas(cs);
-        setTarifas(ts);
-        setReservasFijas(fj);
-      } catch (e) {
-        setError(e.message);
-      } finally {
-        setCargando(false);
-      }
+        setCanchas(cs || []); setTarifas(ts || []); setFijas(fj || []);
+      } catch (e) { setError("No pudimos cargar las canchas. Revisa tu internet e intenta de nuevo."); }
+      finally { setCargando(false); }
     })();
   }, []);
 
-  useEffect(() => {
-    if (!fecha) return;
-    (async () => {
-      try {
-        const [rs, ex] = await Promise.all([
-          sb(`reservas?fecha=eq.${toYMD(fecha)}&estado=eq.confirmada&select=cancha_id,hora`),
-          sb(`reserva_excepciones?fecha=eq.${toYMD(fecha)}&select=reserva_id`),
-        ]);
-        setReservasDelDia(rs);
-        setExcepciones(new Set((ex || []).map((e) => e.reserva_id)));
-      } catch (e) {
-        setError(e.message);
-      }
-    })();
-  }, [fecha]);
+  const cargarDia = async (f) => {
+    setCargandoDia(true);
+    try {
+      const [rs, ex] = await Promise.all([
+        sb(`reservas?fecha=eq.${ymd(f)}&estado=eq.confirmada&select=cancha_id,hora`),
+        sb(`reserva_excepciones?fecha=eq.${ymd(f)}&select=reserva_id`),
+      ]);
+      setDelDia(rs || []); setExcepciones(new Set((ex || []).map((e) => e.reserva_id)));
+    } catch { setError("No pudimos cargar la disponibilidad. Intenta de nuevo."); }
+    finally { setCargandoDia(false); }
+  };
+  useEffect(() => { cargarDia(fecha); setSel(null); }, [fecha]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function ocupada(canchaId, h) {
-    const exacta = reservasDelDia.some((r) => r.cancha_id === canchaId && r.hora.slice(0, 5) === h);
-    if (exacta) return true;
-    if (!fecha) return false;
-    const diaSemana = fecha.getDay();
-    return reservasFijas.some((r) => {
-      if (r.cancha_id !== canchaId || r.hora.slice(0, 5) !== h || excepciones.has(r.id)) return false;
-      const origen = new Date(r.fecha + "T00:00:00");
-      return origen.getDay() === diaSemana && origen <= fecha;
+  const ocupada = (cid, h) => {
+    const t = hhmm(h);
+    if (delDia.some((r) => r.cancha_id === cid && r.hora.slice(0, 5) === t)) return true;
+    const dia = fecha.getDay();
+    return fijas.some((r) => {
+      if (r.cancha_id !== cid || r.hora.slice(0, 5) !== t || excepciones.has(r.id)) return false;
+      const [y, m, d] = r.fecha.split("-").map(Number);
+      const o = new Date(y, m - 1, d);
+      return o.getDay() === dia && o <= fecha;
     });
-  }
-  function canchaTieneCupo(c) {
-    return FRANJAS.some((h) => !ocupada(c.id, h) && precioParaHora(tarifas, c.formato, h));
-  }
+  };
+  const yaPaso = (h) => ymd(fecha) === ymd(new Date()) && h <= new Date().getHours();
+  const libres = useMemo(() => canchas.reduce((a, c) => a + HORAS.filter((h) => precio(tarifas, c.formato, h) && !ocupada(c.id, h) && !yaPaso(h)).length, 0),
+    [canchas, tarifas, delDia, fijas, excepciones, fecha]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Consulta cuántos juegos pagados lleva este cliente (por cédula) al perder el foco del campo
-  async function consultarFidelizacion() {
-    if (!cedula || cedula.length < 4) {
-      setJuegosPagados(null);
-      return;
-    }
-    setConsultandoCliente(true);
-    try {
-      const res = await sb("rpc/buscar_cliente_por_cedula", {
-        method: "POST",
-        body: JSON.stringify({ p_cedula: cedula }),
-      });
-      if (!res || res.length === 0) {
-        setJuegosPagados(0);
-        return;
-      }
-      setJuegosPagados(res[0].juegos_pagados % JUEGOS_PARA_GRATIS);
-    } catch (e) {
-      setJuegosPagados(null);
-    } finally {
-      setConsultandoCliente(false);
-    }
-  }
-
-  const seraGratis = juegosPagados === JUEGOS_PARA_GRATIS - 1;
-
-  const esCumple = useMemo(() => {
-    if (!fechaNacimiento || !fecha) return false;
-    const [, mm, dd] = fechaNacimiento.split("-").map(Number);
+  const valor = sel ? precio(tarifas, sel.cancha.formato, sel.h) : 0;
+  const esCumple = (() => {
+    if (!nacimiento) return false;
+    const [, mm, dd] = nacimiento.split("-").map(Number);
     return fecha.getMonth() + 1 === mm && fecha.getDate() === dd;
-  }, [fechaNacimiento, fecha]);
+  })();
+  const valorFinal = esCumple ? Math.round(valor * 0.9) : valor;
+  const seraGratis = clienteConocido?.juegos === JUEGOS_PARA_GRATIS - 1;
+  const f0 = fecha.toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
+  const fechaTexto = f0.charAt(0).toUpperCase() + f0.slice(1);
 
-  const descuentoPct = esCumple ? 10 : 0;
-
-  async function confirmarReserva() {
-    setGuardando(true);
-    setError("");
+  const buscarCliente = async () => {
+    const c = cedula.replace(/\D/g, "");
+    if (c.length < 5) { setClienteConocido(null); return; }
     try {
-      let clienteId;
-      const res = await sb("rpc/buscar_cliente_por_cedula", {
-        method: "POST",
-        body: JSON.stringify({ p_cedula: cedula }),
-      });
+      const r = await sb("rpc/buscar_cliente_por_cedula", { method: "POST", body: JSON.stringify({ p_cedula: c }) });
+      setClienteConocido(r?.length ? { id: r[0].id, juegos: r[0].juegos_pagados % JUEGOS_PARA_GRATIS, tieneCumple: r[0].tiene_fecha_nacimiento } : { nuevo: true });
+    } catch { setClienteConocido(null); }
+  };
 
-      if (res && res.length > 0 && res[0].id) {
-        clienteId = res[0].id;
-        if (fechaNacimiento) {
-          await sb("rpc/guardar_cumpleanos", {
-            method: "POST",
-            prefer: "return=minimal",
-            body: JSON.stringify({ p_cliente: clienteId, p_fecha: fechaNacimiento }),
-          });
-        }
+  const confirmar = async () => {
+    setGuardando(true); setError("");
+    try {
+      const c = cedula.replace(/\D/g, "");
+      const r = await sb("rpc/buscar_cliente_por_cedula", { method: "POST", body: JSON.stringify({ p_cedula: c }) });
+      let clienteId = r?.[0]?.id;
+      if (clienteId) {
+        if (nacimiento) await sb("rpc/guardar_cumpleanos", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ p_cliente: clienteId, p_fecha: nacimiento }) });
       } else {
         clienteId = crypto.randomUUID();
-        await sb("clientes", {
-          method: "POST",
-          prefer: "return=minimal",
-          body: JSON.stringify({
-            id: clienteId,
-            nombre,
-            cedula,
-            telefono,
-            fecha_nacimiento: fechaNacimiento || null,
-          }),
-        });
+        await sb("clientes", { method: "POST", prefer: "return=minimal",
+          body: JSON.stringify({ id: clienteId, nombre: nombre.trim(), cedula: c, telefono: telefono.trim(), fecha_nacimiento: nacimiento || null }) });
       }
-
-      await sb("reservas", {
-        method: "POST",
-        prefer: "return=minimal",
-        body: JSON.stringify({
-          cancha_id: cancha.id,
-          cliente_id: clienteId,
-          fecha: toYMD(fecha),
-          hora,
-          estado: "confirmada",
-          // El pago por adelantado es opcional; el equipo lo confirma cuando lo ve en Bold.
-          deposito_pagado: false,
-          monto_deposito: seraGratis ? 0 : pago === "abono" ? ABONO_SUGERIDO : pago === "total" ? precioFinal : 0,
-          es_gratis: seraGratis,
-          descuento_porcentaje: descuentoPct,
-          motivo_descuento: esCumple ? "cumpleaños" : null,
-          es_fija: false,
-        }),
-      });
-
-      const c = "AFC-" + Math.random().toString(36).slice(2, 7).toUpperCase();
-      setCodigo(c);
-      setStep(4);
+      // Revisa otra vez que siga libre (por si alguien la tomó mientras llenaba los datos)
+      const ya = await sb(`reservas?fecha=eq.${ymd(fecha)}&hora=eq.${hhmm(sel.h)}&cancha_id=eq.${sel.cancha.id}&estado=eq.confirmada&select=cancha_id`);
+      if (ya?.length || ocupada(sel.cancha.id, sel.h)) { setError("Uy, alguien acaba de reservar esa cancha a esa hora. Escoge otra, por favor."); setPaso("elegir"); setSel(null); cargarDia(fecha); return; }
+      await sb("reservas", { method: "POST", prefer: "return=minimal", body: JSON.stringify({
+        cancha_id: sel.cancha.id, cliente_id: clienteId, fecha: ymd(fecha), hora: hhmm(sel.h), estado: "confirmada", es_fija: false,
+        // El pago por adelantado es opcional; el equipo lo confirma cuando lo ve en Bold.
+        deposito_pagado: false,
+        monto_deposito: seraGratis ? 0 : pago === "abono" ? ABONO_SUGERIDO : pago === "total" ? valorFinal : 0,
+        es_gratis: seraGratis, descuento_porcentaje: esCumple ? 10 : 0, motivo_descuento: esCumple ? "cumpleaños" : null,
+      }) });
+      setCodigo("AFC-" + Math.random().toString(36).slice(2, 7).toUpperCase());
+      setPaso("listo");
     } catch (e) {
-      setError("No se pudo guardar la reserva. " + e.message);
-    } finally {
-      setGuardando(false);
-    }
-  }
+      setError("No se pudo guardar la reserva. Intenta de nuevo. (" + e.message + ")");
+    } finally { setGuardando(false); }
+  };
 
-  function reiniciar() {
-    setFecha(null);
-    setCancha(null);
-    setHora(null);
-    setNombre("");
-    setCedula("");
-    setTelefono("");
-    setCodigo("");
-    setPago("cancha");
-    setError("");
-    setJuegosPagados(null);
-    setStep(1);
-  }
+  const reiniciar = () => {
+    setSel(null); setPaso("elegir"); setCedula(""); setNombre(""); setTelefono(""); setNacimiento("");
+    setClienteConocido(null); setPago("cancha"); setCodigo(""); setError(""); cargarDia(fecha);
+  };
 
-  const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
-  const precioSeleccionado = cancha && hora ? precioParaHora(tarifas, cancha.formato, hora) : null;
-  const precioFinal = precioSeleccionado == null ? 0 : esCumple ? Math.round(precioSeleccionado * 0.9) : precioSeleccionado;
+  const datosListos = cedula.replace(/\D/g, "").length >= 5 && (clienteConocido?.id || (nombre.trim() && telefono.replace(/\D/g, "").length >= 7));
 
   return (
-    <div
-      style={{ background: COLORS.bg, color: COLORS.textHi, fontFamily: "'Inter', sans-serif" }}
-      className="min-h-screen w-full flex items-center justify-center p-4"
-    >
-      <div
-        style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}`, boxShadow: "0 30px 80px -30px rgba(0,0,0,0.7)" }}
-        className="w-full max-w-sm rounded-[2rem] overflow-hidden flex flex-col"
-      >
-        <div className="h-6 flex items-center justify-center">
-          <div className="w-24 h-1.5 rounded-full" style={{ background: COLORS.line }} />
+    <div className="pub">
+      <header className="pub-top">
+        <div className="pub-wrap">
+          <div className="pub-marca"><span className="pub-logo" aria-hidden="true">⚽</span>Arena Fútbol Club</div>
+          <div className="pub-sub">Reserva tu cancha · Barrio Bellavista, Pasto</div>
         </div>
+      </header>
 
-        <div
-          className="px-5 pt-2 pb-4 flex items-center gap-3 relative overflow-hidden"
-          style={{ borderBottom: `1px solid ${COLORS.line}` }}
-        >
-          <div
-            className="absolute -right-6 -top-6 w-16 h-24"
-            style={{ background: COLORS.turf, transform: "skewX(-14deg)", opacity: 0.9 }}
-          />
-          {step > 1 && step < 4 && (
-            <button onClick={() => setStep(step - 1)} className="p-1.5 rounded-full z-10" style={{ background: COLORS.surfaceAlt }}>
-              <ChevronLeft size={18} color={COLORS.textHi} />
-            </button>
-          )}
-          <div className="z-10">
-            <div className="flex items-center gap-1.5">
-              <Zap size={14} color={COLORS.turf} fill={COLORS.turf} />
-              <span className="text-[11px] tracking-[0.2em] uppercase" style={{ color: COLORS.textLo, fontWeight: 600 }}>
-                Arena Fútbol Club
-              </span>
-            </div>
-            <h1 className="text-xl leading-tight" style={{ fontWeight: 800, letterSpacing: "-0.02em" }}>
-              {step === 1 && "¿Qué día quieres jugar?"}
-              {step === 2 && "Cancha y hora disponible"}
-              {step === 3 && "Confirma tu reserva"}
-              {step === 4 && "¡Reserva lista!"}
-            </h1>
-          </div>
-        </div>
+      <main className="pub-wrap pub-main">
+        {error && <p className="pub-err">{error}</p>}
 
-        <div className="px-5 py-5 flex-1" style={{ minHeight: 480 }}>
-          {cargando && (
-            <div className="flex items-center justify-center h-full" style={{ color: COLORS.textLo }}>
-              Cargando canchas...
-            </div>
-          )}
-
-          {!cargando && error && step !== 4 && (
-            <div className="rounded-lg px-3 py-2 mb-3" style={{ background: "#2A1614", border: `1px solid ${COLORS.danger}`, color: COLORS.danger, fontSize: 12 }}>
-              {error}
-            </div>
-          )}
-
-          {!cargando && step === 1 && (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <button
-                  onClick={() => {
-                    const m = viewMonth === 0 ? 11 : viewMonth - 1;
-                    const y = viewMonth === 0 ? viewYear - 1 : viewYear;
-                    setViewMonth(m); setViewYear(y);
-                  }}
-                  className="p-1.5 rounded-full" style={{ background: COLORS.surfaceAlt }}
-                >
-                  <ChevronLeft size={16} />
+        {paso === "elegir" && (
+          <>
+            <h1>¿Qué día quieres jugar?</h1>
+            <div className="pub-dias" role="tablist">
+              {dias.map((d, i) => (
+                <button key={i} role="tab" aria-selected={ymd(d) === ymd(fecha)} className="pub-dia" onClick={() => setFecha(d)}>
+                  <small>{i === 0 ? "Hoy" : i === 1 ? "Mañana" : DIAS[d.getDay()]}</small>
+                  <b>{d.getDate()}</b>
+                  <small>{d.toLocaleDateString("es-CO", { month: "short" }).replace(".", "")}</small>
                 </button>
-                <span style={{ fontWeight: 800, fontSize: 15, textTransform: "capitalize" }}>
-                  {MESES[viewMonth]} {viewYear}
-                </span>
-                <button
-                  onClick={() => {
-                    const m = viewMonth === 11 ? 0 : viewMonth + 1;
-                    const y = viewMonth === 11 ? viewYear + 1 : viewYear;
-                    setViewMonth(m); setViewYear(y);
-                  }}
-                  className="p-1.5 rounded-full" style={{ background: COLORS.surfaceAlt }}
-                >
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-7 gap-y-2">
-                {DIAS_CORTOS.map((d, i) => (
-                  <div key={i} className="text-center" style={{ fontSize: 11, color: COLORS.textLo, fontWeight: 700 }}>
-                    {d}
-                  </div>
-                ))}
-                {cells.map((d, i) => {
-                  if (!d) return <div key={i} />;
-                  const pasado = d < new Date(today.getFullYear(), today.getMonth(), today.getDate());
-                  const esHoy = toYMD(d) === toYMD(today);
-                  const seleccionado = fecha && toYMD(d) === toYMD(fecha);
-                  return (
-                    <button
-                      key={i}
-                      disabled={pasado}
-                      onClick={() => { setFecha(d); setCancha(null); setHora(null); setStep(2); }}
-                      className="mx-auto flex flex-col items-center justify-center rounded-full"
-                      style={{
-                        width: 34, height: 34,
-                        background: seleccionado ? COLORS.turf : esHoy ? COLORS.surfaceAlt : "transparent",
-                        border: esHoy && !seleccionado ? `1px solid ${COLORS.turf}` : "none",
-                        color: pasado ? COLORS.line : seleccionado ? "#0A0E14" : COLORS.textHi,
-                        fontWeight: seleccionado || esHoy ? 800 : 500,
-                        opacity: pasado ? 0.5 : 1,
-                        cursor: pasado ? "not-allowed" : "pointer",
-                      }}
-                    >
-                      {d.getDate()}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-1 rounded-xl px-3.5 py-3 flex items-start gap-2" style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}` }}>
-                <MapPin size={14} color={COLORS.textLo} className="mt-0.5" />
-                <p style={{ color: COLORS.textLo, fontSize: 12, lineHeight: 1.4 }}>
-                  Barrio Bellavista, Pasto. Elige un día para ver canchas y horarios disponibles.
-                </p>
-              </div>
+              ))}
             </div>
-          )}
 
-          {!cargando && step === 2 && fecha && (
-            <div className="flex flex-col gap-4">
-              <div className="rounded-lg px-3 py-2 flex items-center justify-between" style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}` }}>
-                <span style={{ fontSize: 12, color: COLORS.textLo }}>Fecha elegida</span>
-                <span style={{ fontWeight: 700, fontSize: 13, textTransform: "capitalize" }}>
-                  {fecha.getDate()} de {MESES[fecha.getMonth()]}
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-2.5">
-                {canchas.map((c) => {
-                  const disponible = canchaTieneCupo(c);
-                  const active = cancha?.id === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      disabled={!disponible}
-                      onClick={() => { setCancha(c); setHora(null); }}
-                      className="text-left rounded-2xl overflow-hidden"
-                      style={{ border: `1px solid ${active ? COLORS.turf : COLORS.line}`, background: COLORS.surfaceAlt, opacity: disponible ? 1 : 0.4 }}
-                    >
-                      <div className="p-3 flex items-center justify-between">
-                        <div>
-                          <div style={{ fontWeight: 700 }}>{c.nombre}</div>
-                          <div className="flex items-center gap-1 mt-0.5" style={{ color: COLORS.textLo, fontSize: 11 }}>
-                            <Users size={11} />
-                            {c.formato}
-                          </div>
-                        </div>
-                        <div style={{ color: COLORS.textLo, fontSize: 10 }}>
-                          {disponible ? "disponible" : "sin cupo"}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {cancha && (
-                <div>
-                  <div className="flex items-center gap-1.5 mb-2" style={{ color: COLORS.textLo, fontSize: 12 }}>
-                    <Clock size={13} />
-                    Horarios de {cancha.nombre}
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {FRANJAS.map((h) => {
-                      const precio = precioParaHora(tarifas, cancha.formato, h);
-                      if (!precio) return null;
-                      const taken = ocupada(cancha.id, h);
-                      const active = hora === h;
-                      return (
-                        <button
-                          key={h}
-                          disabled={taken}
-                          onClick={() => setHora(h)}
-                          className="rounded-lg py-2 flex flex-col items-center"
-                          style={{
-                            background: active ? COLORS.flood : taken ? "transparent" : COLORS.surfaceAlt,
-                            border: `1px solid ${active ? COLORS.flood : COLORS.line}`,
-                            color: active ? "#0A0E14" : taken ? COLORS.line : COLORS.textHi,
-                            textDecoration: taken ? "line-through" : "none",
-                            cursor: taken ? "not-allowed" : "pointer",
-                          }}
-                        >
-                          <span style={{ fontWeight: 800, fontSize: 13 }}>{h}</span>
-                          <span style={{ fontSize: 9, opacity: 0.85 }}>{fmtMoney(precio)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <button
-                disabled={!cancha || !hora}
-                onClick={() => setStep(3)}
-                className="mt-1 rounded-xl py-3 text-center"
-                style={{ background: cancha && hora ? COLORS.turf : COLORS.surfaceAlt, color: cancha && hora ? "#0A0E14" : COLORS.textLo, fontWeight: 800 }}
-              >
-                Continuar
-              </button>
+            <div className="pub-leyenda">
+              <span><i className="lib" /> Libre (toca para reservar)</span>
+              <span><i className="ocu" /> Ocupada</span>
+              <span className="muted">{cargando || cargandoDia ? "Cargando…" : `${libres} horas libres el ${f0}`}</span>
             </div>
-          )}
 
-          {step === 3 && cancha && (
-            <div className="flex flex-col gap-4">
-              <div className="rounded-xl p-3.5" style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}` }}>
-                <div className="flex justify-between" style={{ fontSize: 13 }}>
-                  <span style={{ color: COLORS.textLo }}>Fecha</span>
-                  <span style={{ fontWeight: 700, textTransform: "capitalize" }}>{fecha.getDate()} de {MESES[fecha.getMonth()]}</span>
+            <div className="pub-grid" style={{ gridTemplateColumns: `58px repeat(${canchas.length || 5}, minmax(0,1fr))` }}>
+              <div />
+              {canchas.map((c) => <div key={c.id} className="pub-hd">{c.nombre.replace("Cancha ", "Cancha ")}</div>)}
+              {HORAS.map((h) => (
+                <React.Fragment key={h}>
+                  <div className="pub-hr">{horaBonita(h).replace(":00 ", " ")}</div>
+                  {canchas.map((c) => {
+                    const p = precio(tarifas, c.formato, h);
+                    if (!p) return <div key={c.id} className="pub-cel nada" />;
+                    if (yaPaso(h)) return <div key={c.id} className="pub-cel nada">—</div>;
+                    if (cargandoDia) return <div key={c.id} className="pub-cel nada">…</div>;
+                    if (ocupada(c.id, h)) return <div key={c.id} className="pub-cel ocu">Ocupada</div>;
+                    const elegida = sel && sel.cancha.id === c.id && sel.h === h;
+                    return (
+                      <button key={c.id} className={"pub-cel lib" + (elegida ? " sel" : "")} aria-pressed={elegida}
+                        aria-label={`${c.nombre} a las ${horaBonita(h)}, ${fmtMoney(p)}`} onClick={() => setSel({ cancha: c, h })}>
+                        {elegida ? "✓" : corto(p)}
+                      </button>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </div>
+            <p className="muted" style={{ textAlign: "center", marginTop: 12 }}>Cancha 1 grande · Canchas 2 y 3 medianas · Cancha 4 pequeña</p>
+
+            {sel && (
+              <div className="pub-barra">
+                <div className="pub-wrap pub-barra-in">
+                  <div><b>{sel.cancha.nombre} · {horaBonita(sel.h)}</b><small>{fechaTexto} · {fmtMoney(valor)}</small></div>
+                  <button className="pub-btn" onClick={() => { setPaso("datos"); window.scrollTo(0, 0); }}>Reservar</button>
                 </div>
-                <div className="flex justify-between mt-1.5" style={{ fontSize: 13 }}>
-                  <span style={{ color: COLORS.textLo }}>Cancha</span>
-                  <span style={{ fontWeight: 700 }}>{cancha.nombre}</span>
-                </div>
-                <div className="flex justify-between mt-1.5" style={{ fontSize: 13 }}>
-                  <span style={{ color: COLORS.textLo }}>Hora</span>
-                  <span style={{ fontWeight: 700 }}>{hora}</span>
-                </div>
-                <div className="flex justify-between mt-2 pt-2" style={{ borderTop: `1px solid ${COLORS.line}`, fontSize: 14 }}>
-                  <span style={{ color: COLORS.textLo }}>Valor cancha</span>
-                  <span style={{ fontWeight: 800 }}>
-                    {esCumple ? (
-                      <>
-                        <span style={{ textDecoration: "line-through", color: COLORS.textLo, fontWeight: 500, marginRight: 6 }}>
-                          {fmtMoney(precioSeleccionado)}
-                        </span>
-                        {fmtMoney(Math.round(precioSeleccionado * 0.9))}
-                      </>
-                    ) : (
-                      fmtMoney(precioSeleccionado)
-                    )}
-                  </span>
-                </div>
-                {esCumple && (
-                  <div className="flex justify-between mt-1" style={{ fontSize: 12 }}>
-                    <span style={{ color: COLORS.turf }}>🎂 Descuento de cumpleaños</span>
-                    <span style={{ color: COLORS.turf, fontWeight: 700 }}>-10%</span>
-                  </div>
-                )}
-                {seraGratis && (
-                  <div className="flex justify-between mt-1" style={{ fontSize: 13 }}>
-                    <span style={{ color: COLORS.textLo }}>Por fidelidad</span>
-                    <span style={{ fontWeight: 800, color: COLORS.turfBright }}>GRATIS 🎉</span>
-                  </div>
-                )}
               </div>
+            )}
+          </>
+        )}
 
-              {!seraGratis && (
-                <div className="flex flex-col gap-2">
-                  <span style={{ fontSize: 13, fontWeight: 700 }}>¿Cómo quieres pagar? (opcional)</span>
-                  {[
-                    ["cancha", "Pago en la cancha", "Pagas el día que juegas"],
+        {paso === "datos" && sel && (
+          <section className="pub-card">
+            <button className="pub-volver" onClick={() => setPaso("elegir")}>‹ Cambiar cancha u hora</button>
+            <h1>Confirma tu reserva</h1>
+            <ul className="pub-resumen">
+              <li><span>Día</span><b>{fechaTexto}</b></li>
+              <li><span>Cancha</span><b>{sel.cancha.nombre}</b></li>
+              <li><span>Hora</span><b>{horaBonita(sel.h)} a {horaBonita(sel.h + 1)}</b></li>
+              <li><span>Valor</span><b>{seraGratis ? "GRATIS 🎉" : esCumple ? <><s>{fmtMoney(valor)}</s> {fmtMoney(valorFinal)}</> : fmtMoney(valor)}</b></li>
+            </ul>
+
+            <label className="pub-lb" htmlFor="ced">Cédula</label>
+            <input id="ced" className="pub-in" inputMode="numeric" value={cedula} onChange={(e) => { setCedula(e.target.value); setClienteConocido(null); }} onBlur={buscarCliente} />
+            {clienteConocido?.id && (
+              <p className="pub-ok">¡Hola de nuevo! {seraGratis ? "Esta hora te sale gratis por tus 10 juegos 🎉" : `Llevas ${clienteConocido.juegos} de ${JUEGOS_PARA_GRATIS} juegos para tu hora gratis.`}</p>
+            )}
+            {!clienteConocido?.id && (
+              <>
+                <label className="pub-lb" htmlFor="nom">Nombre</label>
+                <input id="nom" className="pub-in" autoComplete="name" value={nombre} onChange={(e) => setNombre(e.target.value)} />
+                <label className="pub-lb" htmlFor="tel">Celular</label>
+                <input id="tel" className="pub-in" inputMode="tel" autoComplete="tel" value={telefono} onChange={(e) => setTelefono(e.target.value)} />
+              </>
+            )}
+            {!clienteConocido?.tieneCumple && (
+              <>
+                <label className="pub-lb" htmlFor="nac">Fecha de nacimiento <span className="muted">(opcional: 10% de descuento el día de tu cumpleaños)</span></label>
+                <input id="nac" className="pub-in" type="date" value={nacimiento} onChange={(e) => setNacimiento(e.target.value)} />
+              </>
+            )}
+            {esCumple && <p className="pub-ok">¡Feliz cumpleaños! Tienes 10% de descuento 🎂</p>}
+
+            {!seraGratis && (
+              <>
+                <label className="pub-lb">¿Cómo quieres pagar? <span className="muted">(opcional)</span></label>
+                <div className="pub-pagos">
+                  {[["cancha", "Pago en la cancha", "Pagas el día que juegas"],
                     ["abono", `Abonar ${fmtMoney(ABONO_SUGERIDO)}`, "Separa tu cancha con un abono"],
-                    ["total", `Pagar todo (${fmtMoney(precioFinal)})`, "Llegas y juegas"],
-                  ].map(([id, titulo, sub]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setPago(id)}
-                      className="rounded-xl px-3.5 py-2.5 text-left"
-                      style={{
-                        background: pago === id ? "rgba(240,99,29,0.15)" : COLORS.surfaceAlt,
-                        border: `1px solid ${pago === id ? COLORS.turf : COLORS.line}`,
-                        color: COLORS.textHi,
-                      }}
-                    >
-                      <div style={{ fontWeight: 700, fontSize: 14 }}>{titulo}</div>
-                      <div style={{ fontSize: 11, color: COLORS.textLo }}>{sub}</div>
-                    </button>
+                    ["total", `Pagar todo (${fmtMoney(valorFinal)})`, "Llegas y juegas"]].map(([id, t, s]) => (
+                    <button key={id} className="pub-pago" aria-pressed={pago === id} onClick={() => setPago(id)}><b>{t}</b><small>{s}</small></button>
                   ))}
                 </div>
-              )}
+              </>
+            )}
+            <button className="pub-btn grande" disabled={!datosListos || guardando} onClick={confirmar}>{guardando ? "Guardando…" : "Confirmar reserva"}</button>
+          </section>
+        )}
 
-              <div className="flex flex-col gap-2.5">
-                <input
-                  value={nombre}
-                  onChange={(e) => setNombre(e.target.value)}
-                  placeholder="Nombre completo"
-                  className="rounded-xl px-3.5 py-2.5 text-sm outline-none"
-                  style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}`, color: COLORS.textHi }}
-                />
-                <input
-                  value={cedula}
-                  onChange={(e) => setCedula(e.target.value)}
-                  onBlur={consultarFidelizacion}
-                  placeholder="Cédula"
-                  className="rounded-xl px-3.5 py-2.5 text-sm outline-none"
-                  style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}`, color: COLORS.textHi }}
-                />
-                <input
-                  value={telefono}
-                  onChange={(e) => setTelefono(e.target.value)}
-                  placeholder="Número de celular"
-                  className="rounded-xl px-3.5 py-2.5 text-sm outline-none"
-                  style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}`, color: COLORS.textHi }}
-                />
-                <div>
-                  <label style={{ fontSize: 11, color: COLORS.textLo, marginBottom: 4, display: "block" }}>
-                    Fecha de nacimiento (10% dcto. el día de tu cumpleaños)
-                  </label>
-                  <input
-                    type="date"
-                    value={fechaNacimiento}
-                    onChange={(e) => setFechaNacimiento(e.target.value)}
-                    className="rounded-xl px-3.5 py-2.5 text-sm outline-none w-full"
-                    style={{ background: COLORS.surfaceAlt, border: `1px solid ${COLORS.line}`, color: COLORS.textHi }}
-                  />
-                </div>
-              </div>
-
-              {consultandoCliente && (
-                <p style={{ color: COLORS.textLo, fontSize: 11 }}>Consultando historial del cliente...</p>
-              )}
-              {!consultandoCliente && juegosPagados !== null && (
-                <div
-                  className="rounded-lg px-3 py-2 flex items-center gap-2"
-                  style={{
-                    background: seraGratis ? "rgba(240,99,29,0.15)" : COLORS.surfaceAlt,
-                    border: `1px solid ${seraGratis ? COLORS.turf : COLORS.line}`,
-                  }}
-                >
-                  <Gift size={14} color={seraGratis ? COLORS.turfBright : COLORS.textLo} />
-                  <span style={{ fontSize: 12, color: seraGratis ? COLORS.turfBright : COLORS.textLo }}>
-                    {seraGratis
-                      ? "¡Este juego le sale gratis por fidelidad!"
-                      : `Cliente frecuente: ${juegosPagados}/${JUEGOS_PARA_GRATIS} juegos hacia su cancha gratis`}
-                  </span>
-                </div>
-              )}
-
-              {error && <p style={{ color: COLORS.danger, fontSize: 12 }}>{error}</p>}
-
-              <p style={{ color: COLORS.textLo, fontSize: 11, lineHeight: 1.4 }}>
-                {pago === "cancha" || seraGratis
-                  ? "Tu cancha queda separada. Si no puedes venir, avísanos para liberarla."
-                  : "Haz el pago por Bold / QR de Arena y muestra el comprobante al llegar."}
-              </p>
-
-              <button
-                disabled={!nombre || !cedula || !telefono || guardando}
-                onClick={confirmarReserva}
-                className="rounded-xl py-3 text-center"
-                style={{ background: nombre && cedula && telefono ? COLORS.turf : COLORS.surfaceAlt, color: nombre && cedula && telefono ? "#0A0E14" : COLORS.textLo, fontWeight: 800 }}
-              >
-                {guardando ? "Guardando..." : "Confirmar reserva"}
-              </button>
-            </div>
-          )}
-
-          {step === 4 && (
-            <div className="flex flex-col items-center text-center gap-4 pt-6">
-              <div className="w-16 h-16 rounded-full flex items-center justify-center" style={{ background: COLORS.turf }}>
-                <Check size={30} color="#0A0E14" strokeWidth={3} />
-              </div>
-              <div>
-                <p style={{ fontWeight: 800, fontSize: 18 }}>Reserva confirmada</p>
-                <p style={{ color: COLORS.textLo, fontSize: 13, marginTop: 4, textTransform: "capitalize" }}>
-                  {cancha?.nombre} · {hora} · {fecha.getDate()} de {MESES[fecha.getMonth()]}
-                </p>
-                {seraGratis && (
-                  <p style={{ color: COLORS.turfBright, fontSize: 12, marginTop: 4, fontWeight: 700 }}>
-                    Cancha de regalo por fidelidad 🎉
-                  </p>
-                )}
-              </div>
-              <div className="rounded-xl px-5 py-3 w-full" style={{ background: COLORS.surfaceAlt, border: `1px dashed ${COLORS.turf}` }}>
-                <div style={{ fontSize: 11, color: COLORS.textLo, letterSpacing: "0.15em" }}>CÓDIGO</div>
-                <div style={{ fontWeight: 800, fontSize: 20, color: COLORS.flood, letterSpacing: "0.05em" }}>{codigo}</div>
-              </div>
-              {!seraGratis && pago !== "cancha" && (
-                <p style={{ color: COLORS.textLo, fontSize: 12 }}>
-                  Recuerda pagar {pago === "total" ? fmtMoney(precioFinal) : fmtMoney(ABONO_SUGERIDO)} por Bold / QR de Arena y mostrar el comprobante al llegar.
-                </p>
-              )}
-              <button onClick={reiniciar} className="rounded-xl py-3 w-full mt-2" style={{ background: COLORS.turf, color: "#0A0E14", fontWeight: 800 }}>
-                Hacer otra reserva
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex justify-center gap-1.5 pb-5">
-          {[1, 2, 3, 4].map((s) => (
-            <div key={s} className="rounded-full transition-all" style={{ height: 5, width: s === step ? 18 : 5, background: s <= step ? COLORS.turf : COLORS.line }} />
-          ))}
-        </div>
-      </div>
+        {paso === "listo" && sel && (
+          <section className="pub-card" style={{ textAlign: "center" }}>
+            <div className="pub-check">✓</div>
+            <h1>¡Reserva lista!</h1>
+            <p><b>{fechaTexto}</b><br />{sel.cancha.nombre} · {horaBonita(sel.h)} a {horaBonita(sel.h + 1)}</p>
+            <p className="pub-codigo">{codigo}</p>
+            <p className="muted">
+              {seraGratis || pago === "cancha"
+                ? "Tu cancha queda separada. Si no puedes venir, avísanos para liberarla."
+                : `Recuerda pagar ${pago === "total" ? fmtMoney(valorFinal) : fmtMoney(ABONO_SUGERIDO)} por Bold / QR de Arena y mostrar el comprobante al llegar.`}
+            </p>
+            <button className="pub-btn grande" onClick={reiniciar}>Hacer otra reserva</button>
+          </section>
+        )}
+      </main>
     </div>
   );
 }
