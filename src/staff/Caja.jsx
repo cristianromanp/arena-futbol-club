@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD } from "../lib/api.js";
-import { Modal, Confirmar, Billetes, Plata, CATS, useCada } from "./comun.jsx";
+import { Modal, Confirmar, Billetes, Plata, CATS, useCada, useLector, pito, pareceCodigo } from "./comun.jsx";
 import { valorReserva } from "./Dia.jsx";
 
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -12,7 +12,13 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
   const [q, setQ] = useState("");
   const [hoy, setHoy] = useState([]);
   const [pago, setPago] = useState(null);
+  const [codigos, setCodigos] = useState({});
+  const [nuevoCod, setNuevoCod] = useState(null);
   useCada(async () => { try { setHoy(await reservasDelDia(hoyYMD())); } catch { /* reintenta */ } }, 30000, []);
+  const cargarCodigos = async () => {
+    try { const r = await rest("codigos_barra?select=codigo,producto_id"); setCodigos(Object.fromEntries((r || []).map((x) => [x.codigo, x.producto_id]))); } catch { /* reintenta */ }
+  };
+  useCada(cargarCodigos, 60000, []);
 
   const total = carrito.reduce((a, l) => a + l.precio * l.cantidad, 0);
   const enCarrito = new Set(carrito.map((l) => l.key));
@@ -26,6 +32,25 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
     return [...c, { key: "p" + p.id, tipo: "producto", producto_id: p.id, nombre: p.nombre, precio: p.precio, cantidad: 1, costo: p.costo ?? null }];
   });
   const cambiar = (key, d) => setCarrito((c) => c.map((x) => (x.key === key ? { ...x, cantidad: x.cantidad + d } : x)).filter((x) => x.cantidad > 0));
+
+  // Lector de códigos: escanear = poner en el carrito
+  const escaneado = (codigo) => {
+    codigo = String(codigo).trim();
+    const p = productos.find((x) => x.id === codigos[codigo]);
+    if (p) {
+      agregar(p); pito(true); toast(`+1 ${p.nombre}`);
+      if (cat === "Canchas") setCat("Todo");
+    } else { pito(false); setNuevoCod({ codigo, q: "" }); }
+  };
+  useLector(escaneado, !pago && !nuevoCod);
+  const ensenar = async (p) => {
+    try {
+      await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo: nuevoCod.codigo, producto_id: p.id }) });
+      setCodigos((c) => ({ ...c, [nuevoCod.codigo]: p.id }));
+      agregar(p); pito(true); toast(`Aprendido ✓ La próxima vez ${p.nombre} entra solo`);
+      setNuevoCod(null);
+    } catch (e) { toast("No se pudo guardar el código: " + e.message, true); }
+  };
 
   const registrar = async (metodo, recibido, bold) => {
     const efectivo = total - bold;
@@ -50,7 +75,8 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
           </div>
         ) : (
           <>
-            <input className="in" style={{ marginBottom: 12 }} type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input className="in" style={{ marginBottom: 12 }} type="search" placeholder="Buscar producto o escanear…" value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && pareceCodigo(q) && !lista.length) { e.preventDefault(); escaneado(q); setQ(""); } else if (e.key === "Enter" && codigos[q.trim()]) { e.preventDefault(); escaneado(q); setQ(""); } }} />
             <div className="pgrid">
               {lista.length ? lista.map((p) => (
                 <button key={p.id} className={"p" + (enCarrito.has("p" + p.id) ? " hit" : "") + (p.stock <= 3 ? " low" : "")} onClick={() => agregar(p)}>
@@ -93,6 +119,21 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
       {pago && pago !== "cortesia" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
       {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
         onListo={() => { setCarrito([]); setPago(null); onVendido(); }} />}
+      {nuevoCod && (
+        <Modal onClose={() => setNuevoCod(null)}>
+          <h3>Código nuevo</h3>
+          <p className="muted" style={{ marginTop: 0 }}>Este código <b>{nuevoCod.codigo}</b> todavía no lo conocemos. Toque qué producto es y queda guardado para siempre.</p>
+          <input className="in" type="search" autoFocus placeholder="Buscar producto…" value={nuevoCod.q} onChange={(e) => setNuevoCod({ ...nuevoCod, q: e.target.value })} />
+          <div className="list" style={{ maxHeight: "50vh", overflow: "auto", marginTop: 10 }}>
+            {productos.filter((p) => p.activo !== false && (!nuevoCod.q || norm(p.nombre).includes(norm(nuevoCod.q)))).map((p) => (
+              <button key={p.id} className="li" style={{ gridTemplateColumns: "minmax(0,1fr) auto", textAlign: "left" }} onClick={() => ensenar(p)}>
+                <b>{p.nombre}</b><span>{fmtMoney(p.precio)}</span>
+              </button>
+            ))}
+          </div>
+          <button className="btn full" style={{ marginTop: 12 }} onClick={() => setNuevoCod(null)}>Cancelar</button>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -451,7 +492,17 @@ function Conteo({ productos, toast, onSalir }) {
 function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
   const [d, setD] = useState(p);
   const [compras, setCompras] = useState(null);
+  const [cods, setCods] = useState([]);
+  const [codNuevo, setCodNuevo] = useState("");
   const admin = perfil.rol === "admin";
+  const cargarCods = async () => { if (p.nuevo) return; try { setCods(await rest(`codigos_barra?producto_id=eq.${encodeURIComponent(p.id)}&select=codigo`) || []); } catch { /* nada */ } };
+  useCada(cargarCods, 600000, [p.id]);
+  const agregarCod = async () => {
+    const c = codNuevo.trim(); if (c.length < 4) return;
+    try { await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo: c, producto_id: p.id }) }); setCodNuevo(""); pito(true); cargarCods(); }
+    catch (e) { pito(false); toast(/duplicate|23505/.test(e.message) ? "Ese código ya es de otro producto" : e.message, true); }
+  };
+  const quitarCod = async (c) => { try { await rest(`codigos_barra?codigo=eq.${encodeURIComponent(c)}`, { method: "DELETE", prefer: "return=minimal" }); cargarCods(); } catch (e) { toast(e.message, true); } };
   useCada(async () => {
     if (p.nuevo) return;
     try {
@@ -480,6 +531,16 @@ function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
       <label className="lb">Unidades que hay (conteo)</label>
       <input className="in money" inputMode="numeric" value={d.stock} onChange={(e) => setD({ ...d, stock: parseInt(e.target.value.replace(/[^\d-]/g, ""), 10) || 0 })} />
       {admin && <><label className="lb">Tipo</label><select className="in" value={d.categoria} onChange={(e) => setD({ ...d, categoria: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></>}
+      {!d.nuevo && (
+        <>
+          <label className="lb">Códigos de barras</label>
+          {cods.length > 0 && <div className="pills" style={{ marginBottom: 8 }}>{cods.map((c) => (
+            <span key={c.codigo} className="chip">{c.codigo}{admin && <button className="link" style={{ marginLeft: 6 }} onClick={() => quitarCod(c.codigo)}>✕</button>}</span>
+          ))}</div>}
+          <input className="in" placeholder="Toque aquí y escanee el producto" value={codNuevo} onChange={(e) => setCodNuevo(e.target.value.trim())}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); agregarCod(); } }} />
+        </>
+      )}
       {!d.nuevo && compras && compras.length > 0 && (
         <>
           <label className="lb">Últimas compras</label>

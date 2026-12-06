@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { fmtMoney, soloNumeros } from "../lib/api.js";
 
 export const TIPOS = { fija: "Fija", diaria: "Del día", academia: "Academia", especial: "Especial" };
@@ -98,4 +98,41 @@ export function useCada(fn, ms, deps) {
 
 export function Chip({ tipo }) {
   return <span className={"chip " + tipo}>{TIPOS[tipo] || tipo}</span>;
+}
+
+// ---------- Lector de códigos de barras ----------
+// El lector escribe muy rápido y termina con Enter. Lo distinguimos de una persona por la velocidad.
+let ctxPito = null;
+export function pito(bien = true) {
+  try {
+    ctxPito ||= new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctxPito.createOscillator(), g = ctxPito.createGain();
+    o.frequency.value = bien ? 1400 : 300; g.gain.value = 0.15;
+    o.connect(g); g.connect(ctxPito.destination);
+    o.start(); o.stop(ctxPito.currentTime + (bien ? 0.09 : 0.35));
+  } catch { /* sin sonido */ }
+}
+
+export const pareceCodigo = (s) => /^[0-9A-Za-z\-]{4,64}$/.test(String(s || "").trim()) && /\d{4}/.test(s);
+
+export function useLector(onCodigo, activo = true) {
+  const fn = useRef(onCodigo);
+  fn.current = onCodigo;
+  useEffect(() => {
+    if (!activo) return undefined;
+    let buf = "", ultimo = 0;
+    const tecla = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      const ahora = Date.now();
+      if (ahora - ultimo > 80) buf = "";
+      ultimo = ahora;
+      if (e.key === "Enter") {
+        if (buf.length >= 4) { e.preventDefault(); const c = buf; buf = ""; fn.current(c); }
+        buf = "";
+      } else if (e.key.length === 1) buf += e.key;
+    };
+    window.addEventListener("keydown", tecla, true);
+    return () => window.removeEventListener("keydown", tecla, true);
+  }, [activo]);
 }
