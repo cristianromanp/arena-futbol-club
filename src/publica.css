@@ -67,3 +67,6 @@
 .pub-llave{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:12px 14px;border-radius:12px;border:2px dashed #f0631d;background:#fff6f0;font-size:17px;cursor:pointer}
 .pub-llave span{color:#f0631d;font-weight:700;font-size:15px;white-space:nowrap}
 .pub-link{display:inline-block;margin:0 0 12px;color:#f0631d;font-weight:600;font-size:15px}
+.pub-montos{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+:where(.pub) .pub-monto{padding:10px 14px;border-radius:12px;border:2px solid #dde1e8;background:#fff;font-weight:700;font-size:16px}
+:where(.pub) .pub-monto[aria-pressed=true]{border-color:#f0631d;background:#fff1e8;color:#c9500f}

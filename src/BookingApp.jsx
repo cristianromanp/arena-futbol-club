@@ -30,7 +30,7 @@ const DIAS_VISIBLES = 14;
 const JUEGOS_PARA_GRATIS = 10;
 const LLAVE_BOLD = "@bold3164698391";
 const TITULAR_BOLD = "Cristian Roman";
-const ABONO_SUGERIDO = 10000; // abono opcional para separar una reserva del día
+const ABONO_MINIMO = 10000; // el abono más pequeño que se acepta; el cliente puede abonar más
 const hhmm = (h) => `${String(h).padStart(2, "0")}:00`;
 const min = (t) => { const [a, b] = String(t).split(":").map(Number); return a * 60 + (b || 0); };
 const precio = (tarifas, formato, h) => tarifas.find((t) => t.formato === formato && h * 60 >= min(t.hora_inicio) && h * 60 < min(t.hora_fin))?.precio ?? null;
@@ -83,6 +83,7 @@ export default function BookingApp() {
   const [nacimiento, setNacimiento] = useState("");
   const [clienteConocido, setClienteConocido] = useState(null); // null | { juegos, tieneCumple }
   const [pago, setPago] = useState("cancha");
+  const [abono, setAbono] = useState(ABONO_MINIMO);
   const [guardando, setGuardando] = useState(false);
   const [codigo, setCodigo] = useState("");
 
@@ -169,7 +170,7 @@ export default function BookingApp() {
         cancha_id: sel.cancha.id, cliente_id: clienteId, fecha: ymd(fecha), hora: hhmm(sel.h), estado: "pendiente", es_fija: false, telefono: celular(telefono),
         // El pago por adelantado es opcional; el equipo lo confirma cuando lo ve en Bold.
         deposito_pagado: false,
-        monto_deposito: seraGratis ? 0 : pago === "abono" ? ABONO_SUGERIDO : pago === "total" ? valorFinal : 0,
+        monto_deposito: montoPagar,
         es_gratis: seraGratis, descuento_porcentaje: esCumple ? 10 : 0, motivo_descuento: esCumple ? "cumpleaños" : null,
       }) });
       setCodigo("AFC-" + Math.random().toString(36).slice(2, 7).toUpperCase());
@@ -186,7 +187,9 @@ export default function BookingApp() {
   };
 
   const telOk = !!celular(telefono);
-  const datosListos = cedula.replace(/\D/g, "").length >= 5 && telOk && (clienteConocido?.id || nombre.trim());
+  const abonoOk = pago !== "abono" || (abono >= ABONO_MINIMO && abono < valorFinal);
+  const montoPagar = seraGratis ? 0 : pago === "abono" ? abono : pago === "total" ? valorFinal : 0;
+  const datosListos = cedula.replace(/\D/g, "").length >= 5 && telOk && (clienteConocido?.id || nombre.trim()) && abonoOk;
 
   return (
     <div className="pub">
@@ -293,11 +296,26 @@ export default function BookingApp() {
                 <label className="pub-lb">¿Cómo quieres pagar? <span className="muted">(opcional)</span></label>
                 <div className="pub-pagos">
                   {[["cancha", "Pago en la cancha", "Pagas el día que juegas"],
-                    ["abono", `Abonar ${fmtMoney(ABONO_SUGERIDO)}`, "Separa tu cancha con un abono"],
+                    ["abono", "Abonar una parte", `Tú escoges cuánto (desde ${fmtMoney(ABONO_MINIMO)})`],
                     ["total", `Pagar todo (${fmtMoney(valorFinal)})`, "Llegas y juegas"]].map(([id, t, s]) => (
                     <button key={id} className="pub-pago" aria-pressed={pago === id} onClick={() => setPago(id)}><b>{t}</b><small>{s}</small></button>
                   ))}
                 </div>
+                {pago === "abono" && (
+                  <div className="pub-abono">
+                    <label className="pub-lb" htmlFor="abono" style={{ marginTop: 10 }}>¿Cuánto quieres abonar?</label>
+                    <div className="pub-montos">
+                      {[10000, 20000, 30000, Math.round(valorFinal / 2 / 1000) * 1000].filter((m, i, a) => m >= ABONO_MINIMO && m < valorFinal && a.indexOf(m) === i).map((m) => (
+                        <button key={m} type="button" className="pub-monto" aria-pressed={abono === m} onClick={() => setAbono(m)}>{fmtMoney(m)}</button>
+                      ))}
+                    </div>
+                    <input id="abono" className="pub-in" inputMode="numeric" placeholder="Otro valor"
+                      value={abono ? fmtMoney(abono) : ""} onChange={(e) => setAbono(parseInt(e.target.value.replace(/\D/g, ""), 10) || 0)} />
+                    {!abonoOk && <p className="muted" style={{ color: "var(--bad)", marginTop: 6 }}>
+                      {abono < ABONO_MINIMO ? `El abono mínimo es ${fmtMoney(ABONO_MINIMO)}.` : `Eso ya es el valor total: escoge "Pagar todo".`}</p>}
+                    {abonoOk && <p className="muted" style={{ marginTop: 6 }}>El día que juegues pagas el resto: {fmtMoney(valorFinal - abono)}.</p>}
+                  </div>
+                )}
                 {pago !== "cancha" && <p className="muted" style={{ marginTop: 8 }}>Al confirmar te mostramos el QR de Bold y la llave para pagar desde cualquier banco, Nequi o Daviplata.</p>}
               </>
             )}
@@ -314,7 +332,7 @@ export default function BookingApp() {
             <p className="pub-ok" style={{ textAlign: "left" }}>Te vamos a llamar al {celular(telefono)?.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")} para confirmar tu reserva. Mientras tanto, la cancha queda apartada para ti.</p>
             {seraGratis || pago === "cancha"
               ? <p className="muted">Pagas el día que juegas. Si no puedes venir, avísanos para liberarla.</p>
-              : <PagoBold monto={pago === "total" ? valorFinal : ABONO_SUGERIDO} />}
+              : <PagoBold monto={montoPagar} />}
             <button className="pub-btn grande" onClick={reiniciar}>Hacer otra reserva</button>
           </section>
         )}
