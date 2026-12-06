@@ -60,3 +60,10 @@
 .pub-check{width:64px;height:64px;border-radius:50%;background:var(--okbg);color:var(--ok);display:grid;place-items:center;font-size:34px;font-weight:700;margin:6px auto 4px}
 .pub-codigo{display:inline-block;background:var(--bg);border-radius:10px;padding:6px 14px;font-weight:700;letter-spacing:.05em}
 @media(max-width:420px){.pub-grid{gap:3px}.pub-cel{min-height:42px;font-size:11px;border-radius:8px;padding:0}.pub-cel.ocu{font-size:10px}.pub-hd{font-size:11px}.pub-hr{font-size:11px}}
+
+.pub-bold{margin:14px 0;padding:16px;border:2px solid var(--pub-line,#e3e6ec);border-radius:18px;background:#fff;text-align:center}
+.pub-bold img{display:block;margin:0 auto;width:220px;height:220px;max-width:100%}
+.pub-bold-monto{font-size:20px;margin:0 0 10px}
+.pub-llave{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:12px 14px;border-radius:12px;border:2px dashed #f0631d;background:#fff6f0;font-size:17px;cursor:pointer}
+.pub-llave span{color:#f0631d;font-weight:700;font-size:15px;white-space:nowrap}
+.pub-link{display:inline-block;margin:0 0 12px;color:#f0631d;font-weight:600;font-size:15px}

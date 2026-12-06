@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import qrBold from "./assets/qrBold.js";
 import "./publica.css";
 import { SUPABASE_URL, SUPABASE_ANON_KEY, ymd, fmtMoney, horaBonita } from "./lib/api.js";
 
@@ -27,6 +28,8 @@ async function sb(path, options = {}) {
 const HORAS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 const DIAS_VISIBLES = 14;
 const JUEGOS_PARA_GRATIS = 10;
+const LLAVE_BOLD = "@bold3164698391";
+const TITULAR_BOLD = "Cristian Roman";
 const ABONO_SUGERIDO = 10000; // abono opcional para separar una reserva del día
 const hhmm = (h) => `${String(h).padStart(2, "0")}:00`;
 const min = (t) => { const [a, b] = String(t).split(":").map(Number); return a * 60 + (b || 0); };
@@ -35,6 +38,27 @@ const precio = (tarifas, formato, h) => tarifas.find((t) => t.formato === format
 const celular = (t) => { const d = String(t).replace(/\D/g, "").replace(/^57(?=3\d{9}$)/, ""); return /^3\d{9}$/.test(d) ? d : null; };
 const corto = (n) => (n % 1000 === 0 ? `${n / 1000} mil` : fmtMoney(n));
 const DIAS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+
+// Cómo pagar por Bold (QR o llave Bre-B)
+function PagoBold({ monto }) {
+  const [copiado, setCopiado] = useState(false);
+  const copiar = async () => {
+    try { await navigator.clipboard.writeText(LLAVE_BOLD); setCopiado(true); setTimeout(() => setCopiado(false), 2500); } catch { /* sin portapapeles */ }
+  };
+  return (
+    <div className="pub-bold">
+      <p className="pub-bold-monto">Paga <b>{fmtMoney(monto)}</b></p>
+      <img src={qrBold} alt="Código QR de Bold para pagar" width="220" height="220" />
+      <p className="muted" style={{ margin: "6px 0 4px" }}>Escanéalo desde la app de tu banco, Nequi o Daviplata.</p>
+      <a className="pub-link" href={qrBold} download="QR-Arena-Bold.png">¿Estás en el celular? Descarga el QR y súbelo en tu banco</a>
+      <p style={{ margin: "0 0 6px" }}>O transfiere a la llave Bre-B:</p>
+      <button type="button" className="pub-llave" onClick={copiar}>
+        <b>{LLAVE_BOLD}</b><span>{copiado ? "¡Copiada!" : "Copiar"}</span>
+      </button>
+      <p className="muted" style={{ marginTop: 10 }}>Sale a nombre de <b>{TITULAR_BOLD}</b>. Guarda el comprobante y envíalo por WhatsApp cuando te llamemos.</p>
+    </div>
+  );
+}
 
 export default function BookingApp() {
   const hoy = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
@@ -274,6 +298,7 @@ export default function BookingApp() {
                     <button key={id} className="pub-pago" aria-pressed={pago === id} onClick={() => setPago(id)}><b>{t}</b><small>{s}</small></button>
                   ))}
                 </div>
+                {pago !== "cancha" && <p className="muted" style={{ marginTop: 8 }}>Al confirmar te mostramos el QR de Bold y la llave para pagar desde cualquier banco, Nequi o Daviplata.</p>}
               </>
             )}
             <button className="pub-btn grande" disabled={!datosListos || guardando} onClick={confirmar}>{guardando ? "Guardando…" : "Confirmar reserva"}</button>
@@ -287,11 +312,9 @@ export default function BookingApp() {
             <p><b>{fechaTexto}</b><br />{sel.cancha.nombre} · {horaBonita(sel.h)} a {horaBonita(sel.h + 1)}</p>
             <p className="pub-codigo">{codigo}</p>
             <p className="pub-ok" style={{ textAlign: "left" }}>Te vamos a llamar al {celular(telefono)?.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")} para confirmar tu reserva. Mientras tanto, la cancha queda apartada para ti.</p>
-            <p className="muted">
-              {seraGratis || pago === "cancha"
-                ? "Si no puedes venir, avísanos para liberarla."
-                : `Recuerda pagar ${pago === "total" ? fmtMoney(valorFinal) : fmtMoney(ABONO_SUGERIDO)} por Bold / QR de Arena y mostrar el comprobante al llegar.`}
-            </p>
+            {seraGratis || pago === "cancha"
+              ? <p className="muted">Pagas el día que juegas. Si no puedes venir, avísanos para liberarla.</p>
+              : <PagoBold monto={pago === "total" ? valorFinal : ABONO_SUGERIDO} />}
             <button className="pub-btn grande" onClick={reiniciar}>Hacer otra reserva</button>
           </section>
         )}
