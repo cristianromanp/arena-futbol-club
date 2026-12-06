@@ -67,6 +67,7 @@ export default function BookingApp() {
   const [canchas, setCanchas] = useState([]);
   const [tarifas, setTarifas] = useState([]);
   const [fijas, setFijas] = useState([]);
+  const [nombres, setNombres] = useState({}); // "cancha|HH:MM" -> { quien, pendiente }
   const [delDia, setDelDia] = useState([]);
   const [excepciones, setExcepciones] = useState(new Set());
   const [cargando, setCargando] = useState(true);
@@ -104,11 +105,13 @@ export default function BookingApp() {
   const cargarDia = async (f) => {
     setCargandoDia(true);
     try {
-      const [rs, ex] = await Promise.all([
+      const [rs, ex, ns] = await Promise.all([
         sb(`reservas?fecha=eq.${ymd(f)}&estado=in.(confirmada,pendiente)&select=cancha_id,hora`),
         sb(`reserva_excepciones?fecha=eq.${ymd(f)}&select=reserva_id`),
+        sb("rpc/nombres_del_dia", { method: "POST", body: JSON.stringify({ p_fecha: ymd(f) }) }).catch(() => []),
       ]);
       setDelDia(rs || []); setExcepciones(new Set((ex || []).map((e) => e.reserva_id)));
+      setNombres(Object.fromEntries((ns || []).map((n) => [n.cancha_id + "|" + n.hora.slice(0, 5), n])));
     } catch { setError("No pudimos cargar la disponibilidad. Intenta de nuevo."); }
     finally { setCargandoDia(false); }
   };
@@ -218,7 +221,7 @@ export default function BookingApp() {
 
             <div className="pub-leyenda">
               <span><i className="lib" /> Libre (toca para reservar)</span>
-              <span><i className="ocu" /> Ocupada</span>
+              <span><i className="ocu" /> Ocupada (con el nombre de quien reservó)</span>
               <span className="muted">{cargando || cargandoDia ? "Cargando…" : `${libres} horas libres el ${f0}`}</span>
             </div>
 
@@ -233,7 +236,11 @@ export default function BookingApp() {
                     if (!p) return <div key={c.id} className="pub-cel nada" />;
                     if (yaPaso(h)) return <div key={c.id} className="pub-cel nada">—</div>;
                     if (cargandoDia) return <div key={c.id} className="pub-cel nada">…</div>;
-                    if (ocupada(c.id, h)) return <div key={c.id} className="pub-cel ocu">Ocupada</div>;
+                    if (ocupada(c.id, h)) {
+                      const n = nombres[c.id + "|" + hhmm(h)];
+                      return <div key={c.id} className={"pub-cel ocu" + (n?.pendiente ? " pend" : "")} title={n ? `${n.quien}${n.pendiente ? " (por confirmar)" : ""}` : "Ocupada"}>
+                        {n ? <>{n.pendiente && "⏳ "}{n.quien}</> : "Ocupada"}</div>;
+                    }
                     const elegida = sel && sel.cancha.id === c.id && sel.h === h;
                     return (
                       <button key={c.id} className={"pub-cel lib" + (elegida ? " sel" : "")} aria-pressed={elegida}
