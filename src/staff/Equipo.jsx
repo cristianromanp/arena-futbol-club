@@ -17,8 +17,22 @@ export function Equipo({ perfil, toast }) {
   useCada(cargar, 60000, []);
   const [canal, setCanal] = useState("");
   useCada(async () => { try { const r = await rest("ajustes?clave=eq.ntfy_canal&select=valor"); setCanal(r?.[0]?.valor || ""); } catch { /* nada */ } }, 600000, []);
+  const [estado, setEstado] = useState(null);
+  const [token, setToken] = useState("");
+  const verEstado = async () => { try { setEstado(await rpc("estado_avisos", {})); } catch { /* nada */ } };
+  useCada(verEstado, 600000, []);
   const probar = async () => {
-    try { await rpc("probar_aviso", {}); toast("Aviso enviado: revisa el celular ✓"); }
+    try {
+      await rpc("probar_aviso", {}); toast("Enviando aviso…");
+      setTimeout(async () => {
+        const e = await rpc("estado_avisos", {}).catch(() => null); setEstado(e);
+        if (e?.ultimo?.codigo === 200) toast("Aviso enviado ✓ Revisa el celular");
+        else toast("El aviso no salió: " + (e?.ultimo?.error || "sin respuesta"), true);
+      }, 4000);
+    } catch (e) { toast(e.message, true); }
+  };
+  const guardarToken = async () => {
+    try { await rpc("guardar_token_avisos", { p_token: token }); setToken(""); toast("Cuenta de avisos guardada ✓"); verEstado(); }
     catch (e) { toast(e.message, true); }
   };
 
@@ -64,6 +78,19 @@ export function Equipo({ perfil, toast }) {
         </ol>
         <p className="muted">No comparta el nombre del canal: quien lo tenga ve los avisos.</p>
         <button className="btn pri" onClick={probar}>Enviar aviso de prueba</button>
+        {estado?.ultimo && (
+          <p className="muted" style={{ marginTop: 10 }}>
+            Último aviso: {estado.ultimo.codigo === 200 ? "salió bien ✓" : `no salió (${estado.ultimo.codigo})`}
+          </p>
+        )}
+        <details style={{ marginTop: 12 }}>
+          <summary className="link">Cuenta de ntfy {estado?.con_cuenta ? "· conectada ✓" : "· sin conectar"}</summary>
+          <p className="muted">Pegue aquí el token de la cuenta gratis de ntfy.sh (empieza por tk_). Con la cuenta, los avisos no se bloquean por límite diario. Por seguridad no se vuelve a mostrar.</p>
+          <div className="row">
+            <input className="in grow" autoCapitalize="none" autoComplete="off" placeholder="tk_…" value={token} onChange={(e) => setToken(e.target.value.trim())} />
+            <button className="btn" disabled={!/^tk_[A-Za-z0-9]{10,}$/.test(token)} onClick={guardarToken}>Guardar</button>
+          </div>
+        </details>
       </div>
       {nuevo && (
         <Modal onClose={() => setNuevo(null)}>
