@@ -141,7 +141,7 @@ export async function funcion(nombre, body) {
 export async function reservasDelDia(fecha) {
   const sel = "select=*,clientes(id,nombre,telefono,cedula,de_confianza),canchas(id,nombre,formato)";
   const [rs, ex] = await Promise.all([
-    rest(`reservas?estado=eq.confirmada&or=(fecha.eq.${fecha},and(es_fija.is.true,fecha.lte.${fecha}))&order=hora.asc&${sel}`),
+    rest(`reservas?estado=in.(confirmada,pendiente)&or=(fecha.eq.${fecha},and(es_fija.is.true,fecha.lte.${fecha}))&order=hora.asc&${sel}`),
     rest(`reserva_excepciones?fecha=eq.${fecha}&select=reserva_id,motivo`),
   ]);
   const dia = fechaLocal(fecha).getDay();
@@ -152,6 +152,13 @@ export async function reservasDelDia(fecha) {
     return fechaLocal(r.fecha).getDay() === dia;
   });
 }
+
+// Celular para llamar o escribir por WhatsApp
+export function telReserva(r) {
+  const d = String(r?.telefono || r?.clientes?.telefono || "").replace(/\D/g, "").replace(/^57(?=3\d{9}$)/, "");
+  return d || null;
+}
+export const telBonito = (d) => (d && d.length === 10 ? d.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3") : d);
 
 export function precioCancha(tarifas, formato, hora) {
   const min = (h) => { const [a, b] = String(h).split(":").map(Number); return a * 60 + (b || 0); };

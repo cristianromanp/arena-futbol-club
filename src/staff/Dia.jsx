@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { rest, reservasDelDia, precioCancha, fmtMoney, horaBonita, hoyYMD, ymd, fechaLocal } from "../lib/api.js";
+import { rest, reservasDelDia, precioCancha, fmtMoney, horaBonita, hoyYMD, ymd, fechaLocal, telReserva, telBonito } from "../lib/api.js";
 import { Modal, Confirmar, Chip, HORAS, TIPOS, DEP_FIJA, DEP_DIARIA, useCada } from "./comun.jsx";
 
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
@@ -66,9 +66,9 @@ export function Dia({ canchas, tarifas, perfil, cobradas, onCobrar, onNueva, toa
               const r = rs[0];
               const pagada = cobradas.has(r.id + "|" + fecha);
               return (
-                <button key={c.id} className={"cell oc " + r.tipo + (pagada ? " cobrada" : "")} onClick={() => setSel(r.id)}>
+                <button key={c.id} className={"cell oc " + (r.estado === "pendiente" ? "pendiente" : r.tipo) + (pagada ? " cobrada" : "")} onClick={() => setSel(r.id)}>
                   <b>{r.clientes?.nombre || "Cliente"}</b>
-                  <small>{pagada ? "✓ Cobrada" : TIPOS[r.tipo]}{rs.length > 1 ? ` · +${rs.length - 1} más` : ""}</small>
+                  <small>{pagada ? "✓ Cobrada" : r.estado === "pendiente" ? "⏳ Por confirmar" : TIPOS[r.tipo]}{rs.length > 1 ? ` · +${rs.length - 1} más` : ""}</small>
                 </button>
               );
             })}
@@ -104,7 +104,8 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
         {r.clientes?.de_confianza && <span className="chip fija">De confianza</span>}
         {pagada && <span className="chip fija">✓ Cobrada</span>}
       </p>
-      {r.clientes?.telefono && <p className="muted">Tel. {r.clientes.telefono}</p>}
+      {r.estado === "pendiente" && <Confirmacion r={r} perfil={perfil} toast={toast} onListo={async () => { await onCambio(); onClose(); }} />}
+      {r.estado !== "pendiente" && telReserva(r) && <p className="muted">Cel. <a href={`tel:${telReserva(r)}`}>{telBonito(telReserva(r))}</a></p>}
       <ul className="calc">
         <li><span>Valor de la hora</span><b>{fmtMoney(v.tarifa)}</b></li>
         {v.descuento > 0 && <li><span>Descuento {r.descuento_porcentaje}% {r.motivo_descuento ? `(${r.motivo_descuento})` : ""}</span><b>-{fmtMoney(v.descuento)}</b></li>}
@@ -160,6 +161,33 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       </div>
       <button className="btn full" style={{ marginTop: 12 }} onClick={onClose}>Cerrar</button>
     </Modal>
+  );
+}
+
+// Llamar / escribir y marcar como confirmada (reservas hechas por la página)
+export function Confirmacion({ r, perfil, toast, onListo, compacto }) {
+  const tel = telReserva(r);
+  const [ocupado, setOcupado] = useState(false);
+  const confirmar = async () => {
+    setOcupado(true);
+    try {
+      await rest(`reservas?id=eq.${r.id}`, { method: "PATCH", prefer: "return=minimal",
+        body: JSON.stringify({ estado: "confirmada", confirmada_por: perfil.nombre, confirmada_en: new Date().toISOString() }) });
+      toast("Reserva confirmada ✓"); await onListo();
+    } catch (e) { toast("No se pudo confirmar: " + e.message, true); setOcupado(false); }
+  };
+  const msg = encodeURIComponent(`Hola ${r.clientes?.nombre || ""}, te escribimos de Arena Fútbol Club para confirmar tu reserva de la ${r.canchas?.nombre || "cancha"} el ${fechaLocal(r.fecha).toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" })} a las ${horaBonita(r.hora)}. ¿Nos confirmas?`);
+  return (
+    <div className="confirma">
+      {!compacto && <p style={{ margin: "0 0 8px" }}><b>⏳ Por confirmar.</b> La hizo el cliente por la página. Llámelo y márquela como confirmada.</p>}
+      {tel ? (
+        <div className="two">
+          <a className="btn" href={`tel:${tel}`}>📞 {telBonito(tel)}</a>
+          <a className="btn" href={`https://wa.me/57${tel}?text=${msg}`} target="_blank" rel="noreferrer">WhatsApp</a>
+        </div>
+      ) : <p className="muted">El cliente no dejó celular.</p>}
+      <button className="btn ok big full" style={{ marginTop: 8 }} disabled={ocupado} onClick={confirmar}>Ya hablé con el cliente: confirmar</button>
+    </div>
   );
 }
 

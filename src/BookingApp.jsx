@@ -31,6 +31,8 @@ const ABONO_SUGERIDO = 10000; // abono opcional para separar una reserva del dí
 const hhmm = (h) => `${String(h).padStart(2, "0")}:00`;
 const min = (t) => { const [a, b] = String(t).split(":").map(Number); return a * 60 + (b || 0); };
 const precio = (tarifas, formato, h) => tarifas.find((t) => t.formato === formato && h * 60 >= min(t.hora_inicio) && h * 60 < min(t.hora_fin))?.precio ?? null;
+// Celular colombiano: 10 dígitos que empiezan por 3 (se acepta con +57 o espacios)
+const celular = (t) => { const d = String(t).replace(/\D/g, "").replace(/^57(?=3\d{9}$)/, ""); return /^3\d{9}$/.test(d) ? d : null; };
 const corto = (n) => (n % 1000 === 0 ? `${n / 1000} mil` : fmtMoney(n));
 const DIAS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
@@ -66,7 +68,7 @@ export default function BookingApp() {
         const [cs, ts, fj] = await Promise.all([
           sb("canchas?activa=eq.true&order=orden.asc"),
           sb("tarifas?select=formato,hora_inicio,hora_fin,precio"),
-          sb("reservas?es_fija=eq.true&estado=eq.confirmada&select=id,cancha_id,hora,fecha"),
+          sb("reservas?es_fija=eq.true&estado=in.(confirmada,pendiente)&select=id,cancha_id,hora,fecha"),
         ]);
         setCanchas(cs || []); setTarifas(ts || []); setFijas(fj || []);
       } catch (e) { setError("No pudimos cargar las canchas. Revisa tu internet e intenta de nuevo."); }
@@ -78,7 +80,7 @@ export default function BookingApp() {
     setCargandoDia(true);
     try {
       const [rs, ex] = await Promise.all([
-        sb(`reservas?fecha=eq.${ymd(f)}&estado=eq.confirmada&select=cancha_id,hora`),
+        sb(`reservas?fecha=eq.${ymd(f)}&estado=in.(confirmada,pendiente)&select=cancha_id,hora`),
         sb(`reserva_excepciones?fecha=eq.${ymd(f)}&select=reserva_id`),
       ]);
       setDelDia(rs || []); setExcepciones(new Set((ex || []).map((e) => e.reserva_id)));
@@ -133,13 +135,14 @@ export default function BookingApp() {
       } else {
         clienteId = crypto.randomUUID();
         await sb("clientes", { method: "POST", prefer: "return=minimal",
-          body: JSON.stringify({ id: clienteId, nombre: nombre.trim(), cedula: c, telefono: telefono.trim(), fecha_nacimiento: nacimiento || null }) });
+          body: JSON.stringify({ id: clienteId, nombre: nombre.trim(), cedula: c, telefono: celular(telefono), fecha_nacimiento: nacimiento || null }) });
       }
       // Revisa otra vez que siga libre (por si alguien la tomó mientras llenaba los datos)
-      const ya = await sb(`reservas?fecha=eq.${ymd(fecha)}&hora=eq.${hhmm(sel.h)}&cancha_id=eq.${sel.cancha.id}&estado=eq.confirmada&select=cancha_id`);
+      const ya = await sb(`reservas?fecha=eq.${ymd(fecha)}&hora=eq.${hhmm(sel.h)}&cancha_id=eq.${sel.cancha.id}&estado=in.(confirmada,pendiente)&select=cancha_id`);
       if (ya?.length || ocupada(sel.cancha.id, sel.h)) { setError("Uy, alguien acaba de reservar esa cancha a esa hora. Escoge otra, por favor."); setPaso("elegir"); setSel(null); cargarDia(fecha); return; }
       await sb("reservas", { method: "POST", prefer: "return=minimal", body: JSON.stringify({
-        cancha_id: sel.cancha.id, cliente_id: clienteId, fecha: ymd(fecha), hora: hhmm(sel.h), estado: "confirmada", es_fija: false,
+        // Queda pendiente hasta que el equipo llame a confirmar
+        cancha_id: sel.cancha.id, cliente_id: clienteId, fecha: ymd(fecha), hora: hhmm(sel.h), estado: "pendiente", es_fija: false, telefono: celular(telefono),
         // El pago por adelantado es opcional; el equipo lo confirma cuando lo ve en Bold.
         deposito_pagado: false,
         monto_deposito: seraGratis ? 0 : pago === "abono" ? ABONO_SUGERIDO : pago === "total" ? valorFinal : 0,
@@ -148,6 +151,7 @@ export default function BookingApp() {
       setCodigo("AFC-" + Math.random().toString(36).slice(2, 7).toUpperCase());
       setPaso("listo");
     } catch (e) {
+      if (/ya está reservada/.test(e.message)) { setError("Uy, alguien acaba de reservar esa cancha a esa hora. Escoge otra, por favor."); setPaso("elegir"); setSel(null); cargarDia(fecha); return; }
       setError("No se pudo guardar la reserva. Intenta de nuevo. (" + e.message + ")");
     } finally { setGuardando(false); }
   };
@@ -157,7 +161,8 @@ export default function BookingApp() {
     setClienteConocido(null); setPago("cancha"); setCodigo(""); setError(""); cargarDia(fecha);
   };
 
-  const datosListos = cedula.replace(/\D/g, "").length >= 5 && (clienteConocido?.id || (nombre.trim() && telefono.replace(/\D/g, "").length >= 7));
+  const telOk = !!celular(telefono);
+  const datosListos = cedula.replace(/\D/g, "").length >= 5 && telOk && (clienteConocido?.id || nombre.trim());
 
   return (
     <div className="pub">
@@ -246,10 +251,11 @@ export default function BookingApp() {
               <>
                 <label className="pub-lb" htmlFor="nom">Nombre</label>
                 <input id="nom" className="pub-in" autoComplete="name" value={nombre} onChange={(e) => setNombre(e.target.value)} />
-                <label className="pub-lb" htmlFor="tel">Celular</label>
-                <input id="tel" className="pub-in" inputMode="tel" autoComplete="tel" value={telefono} onChange={(e) => setTelefono(e.target.value)} />
               </>
             )}
+            <label className="pub-lb" htmlFor="tel">Celular <span className="muted">(te llamamos para confirmar)</span></label>
+            <input id="tel" className="pub-in" inputMode="tel" autoComplete="tel" placeholder="300 123 4567" value={telefono} onChange={(e) => setTelefono(e.target.value)} />
+            {telefono && !telOk && <p className="muted" style={{ color: "var(--bad)", marginTop: 6 }}>Escribe un celular de 10 números que empiece por 3.</p>}
             {!clienteConocido?.tieneCumple && (
               <>
                 <label className="pub-lb" htmlFor="nac">Fecha de nacimiento <span className="muted">(opcional: 10% de descuento el día de tu cumpleaños)</span></label>
@@ -277,12 +283,13 @@ export default function BookingApp() {
         {paso === "listo" && sel && (
           <section className="pub-card" style={{ textAlign: "center" }}>
             <div className="pub-check">✓</div>
-            <h1>¡Reserva lista!</h1>
+            <h1>¡Reserva recibida!</h1>
             <p><b>{fechaTexto}</b><br />{sel.cancha.nombre} · {horaBonita(sel.h)} a {horaBonita(sel.h + 1)}</p>
             <p className="pub-codigo">{codigo}</p>
+            <p className="pub-ok" style={{ textAlign: "left" }}>Te vamos a llamar al {celular(telefono)?.replace(/(\d{3})(\d{3})(\d{4})/, "$1 $2 $3")} para confirmar tu reserva. Mientras tanto, la cancha queda apartada para ti.</p>
             <p className="muted">
               {seraGratis || pago === "cancha"
-                ? "Tu cancha queda separada. Si no puedes venir, avísanos para liberarla."
+                ? "Si no puedes venir, avísanos para liberarla."
                 : `Recuerda pagar ${pago === "total" ? fmtMoney(valorFinal) : fmtMoney(ABONO_SUGERIDO)} por Bold / QR de Arena y mostrar el comprobante al llegar.`}
             </p>
             <button className="pub-btn grande" onClick={reiniciar}>Hacer otra reserva</button>

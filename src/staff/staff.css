@@ -158,3 +158,11 @@ label.lb{display:block;font-weight:600;margin:12px 0 6px}
 .conteo .in{padding:10px;font-size:18px;text-align:right}
 .conteo.cambiado{background:#fffbea}
 @media(max-width:640px){.conteo{grid-template-columns:minmax(0,1fr) 80px 110px;padding:8px 10px}}
+.cell.oc.pendiente{border-color:#f2c94c!important;background:#fff8dc;border-style:dashed!important}
+.confirma{background:#fff8dc;border:2px solid #f2c94c;border-radius:14px;padding:12px;margin:10px 0}
+.confirma a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)}
+.pend{background:var(--card);border:2px solid #f2c94c;border-radius:16px;padding:14px;margin-bottom:12px}
+.pend h3{margin:0 0 4px;font-size:20px}
+.st-tab .n.alerta{background:#f2c94c;color:#0f1b2d;animation:pulso 1.2s ease-in-out 3}
+@keyframes pulso{50%{transform:scale(1.3)}}
+@media(prefers-reduced-motion:reduce){.st-tab .n.alerta{animation:none}}
