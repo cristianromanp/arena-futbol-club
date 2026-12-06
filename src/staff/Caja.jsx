@@ -450,7 +450,16 @@ function Conteo({ productos, toast, onSalir }) {
 
 function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
   const [d, setD] = useState(p);
+  const [compras, setCompras] = useState(null);
   const admin = perfil.rol === "admin";
+  useCada(async () => {
+    if (p.nuevo) return;
+    try {
+      const filtro = encodeURIComponent(JSON.stringify([{ producto_id: p.id }]));
+      const ps = await rest(`pedidos?items=cs.${filtro}&select=fecha,proveedor,items&order=creado_en.desc&limit=8`);
+      setCompras((ps || []).map((x) => ({ ...x, it: (x.items || []).find((i) => i.producto_id === p.id) })).filter((x) => x.it));
+    } catch { setCompras([]); }
+  }, 600000, [p.id]);
   const guardar = async () => {
     if (!d.nombre.trim()) return toast("Escriba el nombre", true);
     try {
@@ -471,6 +480,18 @@ function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
       <label className="lb">Unidades que hay (conteo)</label>
       <input className="in money" inputMode="numeric" value={d.stock} onChange={(e) => setD({ ...d, stock: parseInt(e.target.value.replace(/[^\d-]/g, ""), 10) || 0 })} />
       {admin && <><label className="lb">Tipo</label><select className="in" value={d.categoria} onChange={(e) => setD({ ...d, categoria: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></>}
+      {!d.nuevo && compras && compras.length > 0 && (
+        <>
+          <label className="lb">Últimas compras</label>
+          <ul className="calc" style={{ marginTop: 0 }}>
+            {compras.map((c, i) => (
+              <li key={i}><span>{c.fecha.slice(8, 10)}/{c.fecha.slice(5, 7)} · {c.proveedor || "Sin proveedor"} · {c.it.cantidad} und</span>
+                <b>{c.it.costo != null ? fmtMoney(c.it.costo) : "—"}</b></li>
+            ))}
+          </ul>
+          <p className="muted">El costo del producto es el promedio de lo que hay en la nevera, según lo que costó cada compra.</p>
+        </>
+      )}
       {admin && !d.nuevo && <label className="check"><input type="checkbox" checked={d.activo === false} onChange={(e) => setD({ ...d, activo: !e.target.checked })} /> Ya no se vende (ocultar)</label>}
       <div className="two" style={{ marginTop: 14 }}><button className="btn" onClick={onClose}>Volver</button><button className="btn dark big" onClick={guardar}>Guardar</button></div>
     </Modal>
