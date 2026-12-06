@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { rest, funcion } from "../lib/api.js";
+import { rest, rpc, funcion } from "../lib/api.js";
 import { Modal, useCada } from "./comun.jsx";
 
 const ROLES = {
@@ -15,6 +15,12 @@ export function Equipo({ perfil, toast }) {
   const [clave, setClave] = useState(null);
   const cargar = async () => { try { setGente(await rest("perfiles?order=nombre.asc") || []); } catch { /* reintenta */ } };
   useCada(cargar, 60000, []);
+  const [canal, setCanal] = useState("");
+  useCada(async () => { try { const r = await rest("ajustes?clave=eq.ntfy_canal&select=valor"); setCanal(r?.[0]?.valor || ""); } catch { /* nada */ } }, 600000, []);
+  const probar = async () => {
+    try { await rpc("probar_aviso", {}); toast("Aviso enviado: revisa el celular ✓"); }
+    catch (e) { toast(e.message, true); }
+  };
 
   const accion = async (body, ok) => {
     try { await funcion("equipo", body); toast(ok); await cargar(); return true; }
@@ -48,6 +54,17 @@ export function Equipo({ perfil, toast }) {
       </div>
       <p className="muted" style={{ marginTop: 10 }}>Si alguien se va, desactívelo: no podrá volver a entrar, pero sus ventas y reservas quedan guardadas.</p>
 
+      <div className="card" style={{ marginTop: 18, padding: 14 }}>
+        <h3 style={{ marginTop: 0 }}>📲 Avisos al celular</h3>
+        <p className="muted" style={{ marginTop: 0 }}>Cuando un cliente reserva por la página, suena un aviso en el celular aunque esté guardado.</p>
+        <ol style={{ paddingLeft: 20, lineHeight: 1.6 }}>
+          <li>Instalar la app <b>ntfy</b> (Play Store o App Store).</li>
+          <li>Tocar <b>+</b> (Suscribirse) y escribir este canal: <b style={{ userSelect: "all" }}>{canal || "…"}</b></li>
+          <li>Permitir notificaciones.</li>
+        </ol>
+        <p className="muted">No comparta el nombre del canal: quien lo tenga ve los avisos.</p>
+        <button className="btn pri" onClick={probar}>Enviar aviso de prueba</button>
+      </div>
       {nuevo && (
         <Modal onClose={() => setNuevo(null)}>
           <h3>Agregar persona</h3>
