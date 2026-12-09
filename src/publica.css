@@ -1,0 +1,73 @@
+/* Página pública de reservas: mismo estilo del panel del equipo (claro, Lexend, naranja Arena + azul noche) */
+.pub{--bg:#f4f5f7;--card:#fff;--ink:#0f1b2d;--mut:#5b6678;--line:#dde1e8;--or:#f0631d;--orD:#c9500f;--nav:#0f1b2d;
+  --ok:#127a3a;--okbg:#e3f6ea;--bad:#c62828;--badbg:#fdeaea;--orbg:#ffe9dc;
+  background:var(--bg);color:var(--ink);font:16px/1.4 Lexend,system-ui,-apple-system,sans-serif;min-height:100vh;padding-bottom:110px}
+.pub *{box-sizing:border-box;min-width:0}
+.pub :where(button,input){font:inherit;color:inherit}
+.pub :where(button){cursor:pointer;border:0;background:none}
+.pub button:disabled{opacity:.45;cursor:not-allowed}
+.pub :focus-visible{outline:3px solid var(--or);outline-offset:2px}
+.pub .muted{color:var(--mut);font-size:14px}
+.pub-wrap{max-width:900px;margin:0 auto;padding:0 max(3vw,12px)}
+.pub-top{background:var(--nav);color:#fff;padding:16px 0 18px}
+.pub-marca{font-weight:700;font-size:22px;display:flex;align-items:center;gap:10px}
+.pub-logo{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--or);font-size:18px}
+.pub-sub{color:#b9c3d3;font-size:14px;margin-top:2px}
+.pub-main{padding-top:16px}
+.pub h1{font-size:22px;margin:4px 0 12px}
+.pub-err{background:var(--badbg);color:var(--bad);border-radius:12px;padding:10px 14px;margin:0 0 12px}
+.pub-ok{background:var(--okbg);color:var(--ok);border-radius:12px;padding:10px 14px;margin:10px 0 0;font-weight:500}
+/* días */
+.pub-dias{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}
+.pub-dia{flex:none;width:68px;min-height:76px;border-radius:14px;background:var(--card);border:2px solid var(--line)!important;display:flex;flex-direction:column;align-items:center;justify-content:center;scroll-snap-align:start;line-height:1.15}
+.pub-dia small{font-size:12px;color:var(--mut)}
+.pub-dia b{font-size:22px}
+.pub-dia[aria-selected=true]{background:var(--or);border-color:var(--or)!important;color:#fff}
+.pub-dia[aria-selected=true] small{color:#ffe3d3}
+/* cuadrícula */
+.pub-leyenda{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:14px 0 10px;font-size:14px}
+.pub-leyenda i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:4px}
+.pub-leyenda i.lib{background:#f1fbf4;border:2px solid #8fd3a8}
+.pub-leyenda i.ocu{background:#e9ecf1}
+.pub-grid{display:grid;gap:5px}
+.pub-hd{font-weight:700;font-size:13px;text-align:center;color:var(--mut);padding:4px 2px;line-height:1.15}
+.pub-hr{font-weight:600;font-size:13px;color:var(--mut);display:flex;align-items:center;white-space:nowrap}
+.pub-cel{min-height:46px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;text-align:center;padding:2px;white-space:nowrap;letter-spacing:-.01em}
+.pub-cel.lib{background:#f1fbf4;border:2px solid #8fd3a8!important;color:var(--ok)}
+.pub-cel.lib:hover{background:#e3f6ea}
+.pub-cel.lib.sel,.pub-cel.lib.sel:hover{background:var(--or);border-color:var(--or)!important;color:#fff;font-size:20px}
+.pub-cel.ocu{background:#e9ecf1;color:#5b6678;font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;display:block;line-height:46px;padding:0 4px}
+.pub-cel.ocu.pend{background:#fff6d6;color:#8a6400}
+.pub-cel.nada{color:#c2c8d2}
+/* barra inferior */
+.pub-barra{position:fixed;left:0;right:0;bottom:0;background:var(--nav);color:#fff;padding:12px 0 calc(12px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px rgb(0 0 0/.15);z-index:5}
+.pub-barra-in{display:flex;align-items:center;gap:12px}
+.pub-barra-in>div{flex:1;display:flex;flex-direction:column}
+.pub-barra-in small{color:#b9c3d3;font-size:13px}
+.pub-btn{background:var(--or);color:#fff!important;font-weight:700;font-size:18px;min-height:52px;padding:0 22px;border-radius:14px}
+.pub-btn.grande{width:100%;min-height:60px;margin-top:18px}
+/* formulario */
+.pub-card{background:var(--card);border:2px solid var(--line);border-radius:18px;padding:18px;max-width:560px;margin:0 auto}
+.pub-volver{color:var(--orD)!important;font-weight:600;min-height:40px;margin-bottom:4px}
+.pub-resumen{list-style:none;margin:0 0 6px;padding:0}
+.pub-resumen li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+.pub-resumen span{color:var(--mut)}
+.pub-lb{display:block;font-weight:600;margin:14px 0 6px}
+.pub-in{width:100%;padding:12px 14px;border-radius:12px;border:2px solid var(--line);background:#fff;font-size:18px}
+.pub-pagos{display:flex;flex-direction:column;gap:8px}
+.pub-pago{text-align:left;padding:10px 14px;border-radius:12px;border:2px solid var(--line)!important;background:var(--card);display:flex;flex-direction:column}
+.pub-pago small{color:var(--mut);font-size:13px}
+.pub-pago[aria-pressed=true]{border-color:var(--or)!important;background:var(--orbg)}
+.pub-check{width:64px;height:64px;border-radius:50%;background:var(--okbg);color:var(--ok);display:grid;place-items:center;font-size:34px;font-weight:700;margin:6px auto 4px}
+.pub-codigo{display:inline-block;background:var(--bg);border-radius:10px;padding:6px 14px;font-weight:700;letter-spacing:.05em}
+@media(max-width:420px){.pub-grid{gap:3px}.pub-cel{min-height:42px;font-size:11px;border-radius:8px;padding:0}.pub-cel.ocu{font-size:10px;line-height:42px;padding:0 2px}.pub-hd{font-size:11px}.pub-hr{font-size:11px}}
+
+.pub-bold{margin:14px 0;padding:16px;border:2px solid var(--pub-line,#e3e6ec);border-radius:18px;background:#fff;text-align:center}
+.pub-bold img{display:block;margin:0 auto;width:220px;height:220px;max-width:100%}
+.pub-bold-monto{font-size:20px;margin:0 0 10px}
+.pub-llave{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:12px 14px;border-radius:12px;border:2px dashed #f0631d;background:#fff6f0;font-size:17px;cursor:pointer}
+.pub-llave span{color:#f0631d;font-weight:700;font-size:15px;white-space:nowrap}
+.pub-link{display:inline-block;margin:0 0 12px;color:#f0631d;font-weight:600;font-size:15px}
+.pub-montos{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+:where(.pub) .pub-monto{padding:10px 14px;border-radius:12px;border:2px solid #dde1e8;background:#fff;font-weight:700;font-size:16px}
+:where(.pub) .pub-monto[aria-pressed=true]{border-color:#f0631d;background:#fff1e8;color:#c9500f}

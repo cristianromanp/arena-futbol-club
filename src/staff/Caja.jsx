@@ -1,0 +1,754 @@
+import React, { useState, useMemo } from "react";
+import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD } from "../lib/api.js";
+import { Modal, Confirmar, Billetes, Plata, CATS, useCada, useLector, pito, pareceCodigo } from "./comun.jsx";
+import { valorReserva } from "./Dia.jsx";
+
+const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
+
+// ---------- Códigos de barras (compartido) ----------
+export function useCodigos() {
+  const [codigos, setCodigos] = useState({});
+  const cargar = async () => {
+    try { const r = await rest("codigos_barra?select=codigo,producto_id"); setCodigos(Object.fromEntries((r || []).map((x) => [x.codigo, x.producto_id]))); } catch { /* reintenta */ }
+  };
+  useCada(cargar, 60000, []);
+  const ensenar = async (codigo, producto_id) => {
+    await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo, producto_id }) });
+    setCodigos((c) => ({ ...c, [codigo]: producto_id }));
+  };
+  return { codigos, ensenar };
+}
+
+// Cuando el lector lee un código que no conocemos: elegir una vez qué producto es, o crearlo
+function CodigoNuevo({ codigo, productos, onElegir, onCrear, conUnidades, onClose }) {
+  const [q, setQ] = useState("");
+  const [nuevo, setNuevo] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  if (nuevo) return (
+    <Modal onClose={onClose}>
+      <h3>Crear producto nuevo</h3>
+      <p className="muted" style={{ marginTop: 0 }}>Código <b>{codigo}</b>. Lo que no sepa (como el costo) lo puede completar después en Inventario.</p>
+      <label className="lb">Nombre</label>
+      <input className="in" autoFocus value={nuevo.nombre} onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })} placeholder="Ej: Gatorade mora 500 ml" />
+      <div className="two">
+        <div><label className="lb">Precio de venta</label><Plata value={nuevo.precio} onChange={(v) => setNuevo({ ...nuevo, precio: v })} /></div>
+        <div><label className="lb">Costo (si lo sabe)</label><Plata value={nuevo.costo} onChange={(v) => setNuevo({ ...nuevo, costo: v })} /></div>
+      </div>
+      <label className="lb">Tipo</label>
+      <div className="pills">{CATS.map((c) => <button key={c} className="pill" aria-pressed={nuevo.categoria === c} onClick={() => setNuevo({ ...nuevo, categoria: c })}>{c}</button>)}</div>
+      {conUnidades && <>
+        <label className="lb">Unidades que hay ahora (si las sabe)</label>
+        <input className="in money" inputMode="numeric" value={nuevo.stock || ""} onChange={(e) => setNuevo({ ...nuevo, stock: parseInt(e.target.value.replace(/\D/g, ""), 10) || 0 })} />
+      </>}
+      <div className="two" style={{ marginTop: 14 }}>
+        <button className="btn" onClick={() => setNuevo(null)}>Volver</button>
+        <button className="btn ok big" disabled={guardando || !nuevo.nombre.trim() || !nuevo.precio}
+          onClick={async () => { setGuardando(true); try { await onCrear(nuevo); } finally { setGuardando(false); } }}>{guardando ? "Guardando…" : "Crear"}</button>
+      </div>
+    </Modal>
+  );
+  return (
+    <Modal onClose={onClose}>
+      <h3>Código nuevo</h3>
+      <p className="muted" style={{ marginTop: 0 }}>Este código <b>{codigo}</b> todavía no lo conocemos. Toque qué producto es y queda guardado para siempre.</p>
+      <button className="btn pri full" style={{ marginBottom: 10 }} onClick={() => setNuevo({ nombre: q, precio: 0, costo: 0, categoria: "Bebidas", stock: 0 })}>➕ No está en la lista: crear producto nuevo</button>
+      <input className="in" type="search" autoFocus placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="list" style={{ maxHeight: "45vh", overflow: "auto", marginTop: 10 }}>
+        {productos.filter((p) => p.activo !== false && (!q || norm(p.nombre).includes(norm(q)))).map((p) => (
+          <button key={p.id} className="li" style={{ gridTemplateColumns: "minmax(0,1fr) auto", textAlign: "left" }} onClick={() => onElegir(p)}>
+            <b>{p.nombre}</b><span>{fmtMoney(p.precio)}</span>
+          </button>
+        ))}
+        {q && !productos.some((p) => norm(p.nombre).includes(norm(q))) && <p className="empty">No hay ninguno con ese nombre. Use el botón de arriba para crearlo.</p>}
+      </div>
+      <button className="btn full" style={{ marginTop: 12 }} onClick={onClose}>Cancelar</button>
+    </Modal>
+  );
+}
+
+// Lector + aprendizaje: onProducto(p) cuando el código es conocido o recién enseñado.
+// opciones: { activo, conUnidades (admin: pedir unidades al crear), alCrear (true: también llama onProducto), onCreado (recargar productos) }
+function useEscaner(productos, onProducto, toast, { activo = true, conUnidades = false, alCrear = true, onCreado } = {}) {
+  const { codigos, ensenar } = useCodigos();
+  const [nuevo, setNuevo] = useState(null);
+  const [creados, setCreados] = useState([]);
+  const todos = creados.length ? [...productos, ...creados.filter((c) => !productos.some((p) => p.id === c.id))] : productos;
+  const leer = (codigo) => {
+    codigo = String(codigo).trim();
+    const p = todos.find((x) => x.id === codigos[codigo]);
+    if (p) { pito(true); onProducto(p); } else { pito(false); setNuevo(codigo); }
+  };
+  useLector(leer, activo && !nuevo);
+  const crear = async (d) => {
+    try {
+      const orden = productos.reduce((a, x) => Math.max(a, x.orden || 0), 0) + 1;
+      const p = { id: "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), nombre: d.nombre.trim(), precio: d.precio,
+        costo: d.costo || null, categoria: d.categoria, stock: conUnidades ? d.stock || 0 : 0, orden, activo: true };
+      await rest("productos", { method: "POST", prefer: "return=minimal", body: JSON.stringify(p) });
+      await ensenar(nuevo, p.id);
+      setCreados((c) => [...c, p]); pito(true); toast(`Creado ✓ ${p.nombre}${p.costo == null ? " (falta el costo)" : ""}`);
+      setNuevo(null); onCreado?.();
+      if (alCrear) onProducto(p);
+    } catch (e) { toast("No se pudo crear: " + e.message, true); }
+  };
+  const modal = nuevo && (
+    <CodigoNuevo codigo={nuevo} productos={todos} conUnidades={conUnidades} onClose={() => setNuevo(null)} onCrear={crear}
+      onElegir={async (p) => {
+        try { await ensenar(nuevo, p.id); pito(true); toast(`Aprendido ✓ ${p.nombre}`); setNuevo(null); onProducto(p); }
+        catch (e) { toast("No se pudo guardar el código: " + e.message, true); }
+      }} />
+  );
+  return { leer, modal, codigos, todos };
+}
+
+// ---------- Vender ----------
+export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
+  const [cat, setCat] = useState("Canchas");
+  const [q, setQ] = useState("");
+  const [hoy, setHoy] = useState([]);
+  const [pago, setPago] = useState(null);
+  useCada(async () => { try { setHoy(await reservasDelDia(hoyYMD())); } catch { /* reintenta */ } }, 30000, []);
+
+  const total = carrito.reduce((a, l) => a + l.precio * l.cantidad, 0);
+  const enCarrito = new Set(carrito.map((l) => l.key));
+  const porCobrar = hoy.filter((r) => !cobradas.has(r.id + "|" + hoyYMD()) && !enCarrito.has("r" + r.id + hoyYMD()))
+    .sort((a, b) => hh(a) - hh(b));
+  const lista = productos.filter((p) => p.activo && p.precio > 0 && (cat === "Todo" || p.categoria === cat) && (!q || norm(p.nombre).includes(norm(q))));
+
+  const agregar = (p) => setCarrito((c) => {
+    const l = c.find((x) => x.key === "p" + p.id);
+    if (l) return c.map((x) => (x === l ? { ...x, cantidad: x.cantidad + 1 } : x));
+    return [...c, { key: "p" + p.id, tipo: "producto", producto_id: p.id, nombre: p.nombre, precio: p.precio, cantidad: 1, costo: p.costo ?? null }];
+  });
+  const cambiar = (key, d) => setCarrito((c) => c.map((x) => (x.key === key ? { ...x, cantidad: x.cantidad + d } : x)).filter((x) => x.cantidad > 0));
+
+  // Lector de códigos: escanear = poner en el carrito
+  const { leer: escaneado, modal: modalCodigo, codigos } = useEscaner(productos, (p) => {
+    agregar(p); toast(`+1 ${p.nombre}`);
+    if (cat === "Canchas") setCat("Todo");
+  }, toast, { activo: !pago, onCreado: onVendido });
+
+  const registrar = async (metodo, recibido, bold) => {
+    const efectivo = total - bold;
+    const items = carrito.map(({ key, ex, ...it }) => it);
+    await rpc("registrar_venta", { p: { metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items } });
+    setCarrito([]); setPago(null); toast("Venta guardada ✓"); onVendido();
+  };
+
+  return (
+    <div className="sell">
+      <div>
+        <div className="pills">
+          {["Canchas", "Todo", ...CATS].map((c) => <button key={c} className="pill" aria-pressed={cat === c} onClick={() => setCat(c)}>{c === "Canchas" ? `Canchas de hoy (${porCobrar.length})` : c}</button>)}
+        </div>
+        {cat === "Canchas" ? (
+          <div className="pgrid">
+            {porCobrar.length ? porCobrar.map((r) => {
+              const v = valorReserva(r, tarifas);
+              return <button key={r.id} className="p court" onClick={() => setCarrito((c) => [...c, lineaCancha(r, hoyYMD(), tarifas)])}>
+                <b>{r.clientes?.nombre}</b><span>{fmtMoney(v.cobrar)}</span><small>{r.canchas?.nombre} · {horaBonita(r.hora)}</small></button>;
+            }) : <p className="empty">No hay canchas pendientes por cobrar hoy.</p>}
+          </div>
+        ) : (
+          <>
+            <input className="in" style={{ marginBottom: 12 }} type="search" placeholder="Buscar producto o escanear…" value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && pareceCodigo(q) && !lista.length) { e.preventDefault(); escaneado(q); setQ(""); } else if (e.key === "Enter" && codigos[q.trim()]) { e.preventDefault(); escaneado(q); setQ(""); } }} />
+            <div className="pgrid">
+              {lista.length ? lista.map((p) => (
+                <button key={p.id} className={"p" + (enCarrito.has("p" + p.id) ? " hit" : "") + (p.stock <= 3 ? " low" : "")} onClick={() => agregar(p)}>
+                  <b>{p.nombre}</b><span>{fmtMoney(p.precio)}</span><small>Quedan {p.stock}</small></button>
+              )) : <p className="empty">{productos.length ? "No hay productos con ese nombre." : "Cargando productos…"}</p>}
+            </div>
+          </>
+        )}
+      </div>
+      <aside className="card ticket">
+        <h2>Pedido</h2>
+        <ul className="lines">
+          {carrito.length ? carrito.map((l) => (
+            <li key={l.key}>
+              <span className="nm">{l.nombre}</span><span className="sub">{fmtMoney(l.precio * l.cantidad)}</span>
+              {l.ex && <span className="ex">{l.ex}</span>}
+              <div className="qty">
+                {l.tipo === "cancha" ? <button onClick={() => cambiar(l.key, -1)} aria-label="Quitar">×</button> : (
+                  <><button onClick={() => cambiar(l.key, -1)} aria-label="Quitar uno">−</button><span className="n">{l.cantidad}</span><button onClick={() => cambiar(l.key, 1)} aria-label="Agregar uno">+</button></>
+                )}
+              </div>
+            </li>
+          )) : <li className="empty">Toque una cancha o un producto</li>}
+        </ul>
+        <div className="total"><span>Total</span><strong>{fmtMoney(total)}</strong></div>
+        {carrito.length > 0 && total === 0 ? (
+          <button className="btn dark big full" onClick={() => registrar("gratis", 0, 0).catch((e) => toast("No se pudo guardar: " + e.message, true))}>Registrar sin cobro</button>
+        ) : (
+          <div className="pay">
+            <button className="btn ok big" disabled={!carrito.length} onClick={() => setPago("efectivo")}>Efectivo</button>
+            <button className="btn pri big" disabled={!carrito.length} onClick={() => setPago("bold")}>Bold / QR</button>
+            <button className="btn dark wide" disabled={!carrito.length} onClick={() => setPago("dividido")}>Dividido: efectivo + Bold</button>
+          </div>
+        )}
+        {carrito.length > 0 && total > 0 && (
+          <button className="btn full" style={{ marginTop: 10, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>
+        )}
+        {carrito.length > 0 && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
+      </aside>
+      {pago && pago !== "cortesia" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
+      {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
+        onListo={() => { setCarrito([]); setPago(null); onVendido(); }} />}
+      {modalCodigo}
+    </div>
+  );
+}
+
+export function lineaCancha(r, fecha, tarifas) {
+  const v = valorReserva(r, tarifas);
+  const ex = [r.es_gratis && "Gratis por bono", v.descuento > 0 && `Descuento ${r.descuento_porcentaje}%`, v.deposito > 0 && `Menos depósito ${fmtMoney(v.deposito)}`].filter(Boolean).join(" · ");
+  return {
+    key: "r" + r.id + fecha, tipo: "cancha", reserva_id: r.id, fecha_juego: fecha, cancha: r.canchas?.nombre, hora: String(r.hora).slice(0, 5),
+    reserva_tipo: r.tipo, cliente: r.clientes?.nombre, nombre: `${r.canchas?.nombre} · ${horaBonita(r.hora)} · ${r.clientes?.nombre || ""}`,
+    precio: v.cobrar, cantidad: 1, tarifa: v.tarifa, descuento: v.descuento, deposito_descontado: v.deposito, bono: !!r.es_gratis, ex,
+  };
+}
+
+function Pago({ modo, total, onClose, onConfirmar, toast }) {
+  const [recibido, setRecibido] = useState(0);
+  const [okEf, setOkEf] = useState(false);
+  const [bold, setBold] = useState(0);
+  const [llego, setLlego] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const confirmar = async (metodo, rec, bo) => {
+    setOcupado(true);
+    try { await onConfirmar(metodo, rec, bo); } catch (e) { toast("No se pudo guardar. Intente otra vez. " + e.message, true); setOcupado(false); }
+  };
+  return (
+    <Modal onClose={onClose}>
+      {modo === "efectivo" && (<>
+        <h3>Pago en efectivo</h3><div className="muted">Total a cobrar</div><div className="amt">{fmtMoney(total)}</div>
+        <div className="muted">¿Con cuánto paga?</div>
+        <Billetes debe={total} onCambio={(r, ok) => { setRecibido(r); setOkEf(ok); }} />
+        <div className="two"><button className="btn" onClick={onClose}>Volver</button>
+          <button className="btn ok big" disabled={!okEf || ocupado} onClick={() => confirmar("efectivo", recibido, 0)}>Confirmar venta</button></div>
+      </>)}
+      {modo === "bold" && (<>
+        <h3>Pago con Bold / QR</h3><div className="muted">Total a cobrar</div><div className="amt">{fmtMoney(total)}</div>
+        <p>Confirme en el celular o el datáfono que <b>el pago ya llegó</b> antes de entregar.</p>
+        <div className="two"><button className="btn" onClick={onClose}>Volver</button>
+          <button className="btn pri big" disabled={ocupado} onClick={() => confirmar("bold", total, total)}>Sí, ya llegó</button></div>
+      </>)}
+      {modo === "dividido" && (<>
+        <h3>Pago dividido</h3><div className="muted">Total a cobrar</div><div className="amt">{fmtMoney(total)}</div>
+        <label className="lb">¿Cuánto paga por Bold / QR?</label>
+        <Plata value={bold} onChange={(v) => setBold(Math.min(v, total))} autoFocus />
+        <div className="parts"><div><small>Bold / QR</small><b>{fmtMoney(bold)}</b></div><div><small>Efectivo</small><b>{fmtMoney(total - bold)}</b></div></div>
+        <div className="muted" style={{ marginTop: 12 }}>¿Con cuánto paga el efectivo?</div>
+        <Billetes debe={total - bold} onCambio={(r, ok) => { setRecibido(r); setOkEf(ok); }} />
+        <label className="check warn"><input type="checkbox" checked={llego} onChange={(e) => setLlego(e.target.checked)} /> Ya revisé que llegó el pago de Bold</label>
+        <div className="two" style={{ marginTop: 12 }}><button className="btn" onClick={onClose}>Volver</button>
+          <button className="btn dark big" disabled={!(bold > 0 && bold < total && okEf && llego) || ocupado} onClick={() => confirmar("dividido", recibido, bold)}>Confirmar venta</button></div>
+      </>)}
+    </Modal>
+  );
+}
+
+// ---------- Cortesía: regalo autorizado por Cristian o Daniela ----------
+function Cortesia({ carrito, total, perfil, toast, onClose, onListo }) {
+  const [quienes, setQuienes] = useState([]);
+  const [autoriza, setAutoriza] = useState(perfil.rol === "admin" ? perfil.usuario : "");
+  const [clave, setClave] = useState("");
+  const [motivo, setMotivo] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  useCada(async () => { try { setQuienes(await rpc("autorizadores") || []); } catch { /* reintenta */ } }, 600000, []);
+  const necesitaClave = autoriza && autoriza !== perfil.usuario;
+  const listo = autoriza && motivo.trim().length >= 3 && (!necesitaClave || clave.length >= 6);
+  const registrar = async () => {
+    setOcupado(true);
+    try {
+      const items = carrito.map(({ key, ex, ...it }) => it);
+      await funcion("cortesia", { items, motivo: motivo.trim(), autoriza, clave: necesitaClave ? clave : undefined });
+      toast("Cortesía registrada ✓"); onListo();
+    } catch (e) { toast(e.message, true); setOcupado(false); }
+  };
+  return (
+    <Modal onClose={onClose}>
+      <h3>Cortesía</h3>
+      <p className="muted">Sale del inventario pero no entra dinero. Queda registrado quién la autorizó y por qué.</p>
+      <ul className="calc">{carrito.map((l) => <li key={l.key}><span>{l.tipo === "cancha" ? l.nombre : `${l.cantidad} × ${l.nombre}`}</span><b>{fmtMoney(l.precio * l.cantidad)}</b></li>)}
+        <li><span><b>Valor regalado</b></span><b>{fmtMoney(total)}</b></li></ul>
+      <label className="lb">¿Para quién o por qué?</label>
+      <input className="in" placeholder="Ej.: hidratación equipo Dep Pasto, premio torneo, cliente molesto…" value={motivo} onChange={(e) => setMotivo(e.target.value)} autoFocus />
+      <label className="lb">¿Quién autoriza?</label>
+      <div className="pills">
+        {quienes.map((q) => <button key={q.usuario} className="pill" aria-pressed={autoriza === q.usuario} onClick={() => { setAutoriza(q.usuario); setClave(""); }}>{q.nombre}</button>)}
+        {!quienes.length && <span className="muted">Cargando…</span>}
+      </div>
+      {necesitaClave && (<>
+        <label className="lb">Clave de {quienes.find((q) => q.usuario === autoriza)?.nombre || "quien autoriza"}</label>
+        <input className="in" type="password" autoComplete="off" value={clave} onChange={(e) => setClave(e.target.value)} />
+        <p className="muted">La escribe la persona que autoriza. No se guarda en la tablet.</p>
+      </>)}
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn big" style={{ background: "var(--pur)", color: "#fff" }} disabled={!listo || ocupado} onClick={registrar}>{ocupado ? "Registrando…" : "Registrar cortesía"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- Recibir pedido (foto de la factura) ----------
+async function comprimir(file) {
+  const img = await createImageBitmap(file);
+  const s = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+// Nombre de la factura normalizado, para recordar equivalencias ("POWERADE MORA 500ML" = "powerade mora 500ml")
+const normTexto = (s) => norm(s).replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+const lineaVacia = () => ({ texto: "", producto_id: "", cantidad: 0, costo: 0, duda: "", nuevo: { nombre: "", precio: 0, categoria: "Paquetes" } });
+
+export function Pedido({ productos, onGuardado, toast }) {
+  const [fotos, setFotos] = useState([]);
+  const [lineas, setLineas] = useState(null);
+  const [proveedor, setProveedor] = useState("");
+  const [msg, setMsg] = useState("");
+  const [leyendo, setLeyendo] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const activos = productos.filter((p) => p.activo);
+  // Lector: cada producto escaneado suma 1 unidad al pedido
+  const sumar = (p) => {
+    setLineas((ls) => {
+      const base = (ls || []).filter((l) => l.producto_id || l.cantidad || l.texto);
+      const i = base.findIndex((l) => l.producto_id === p.id);
+      if (i >= 0) return base.map((l, j) => (j === i ? { ...l, cantidad: l.cantidad + 1 } : l));
+      return [...base, { ...lineaVacia(), producto_id: p.id, cantidad: 1, costo: p.costo || 0 }];
+    });
+    toast(`+1 ${p.nombre}`);
+  };
+  const { modal: modalCodigo } = useEscaner(activos, sumar, toast, { activo: !leyendo && !guardando, onCreado: onGuardado });
+
+  const leer = async () => {
+    setLeyendo(true); setMsg("Leyendo la factura… puede tardar un minuto.");
+    try {
+      const [imagenes, alias] = await Promise.all([Promise.all(fotos.map(comprimir)), rest("factura_alias?select=texto,producto_id&order=veces.desc&limit=1000").catch(() => [])]);
+      const aprendido = Object.fromEntries((alias || []).map((a) => [a.texto, a.producto_id]));
+      const r = await funcion("leer-factura", { imagenes, productos: activos.map((p) => ({ id: p.id, nombre: p.nombre })),
+        aprendidos: (alias || []).slice(0, 300).map((a) => ({ texto: a.texto, producto_id: a.producto_id })) });
+      const existe = (id) => productos.some((p) => p.id === id && p.activo);
+      const ls = (r.lineas || []).map((l) => {
+        const conocido = aprendido[normTexto(l.texto || "")];
+        return { ...lineaVacia(), texto: String(l.texto || ""), aprendido: !!(conocido && existe(conocido)),
+        producto_id: conocido && existe(conocido) ? conocido : existe(l.producto_id) ? l.producto_id : "",
+        cantidad: Math.max(0, Math.round(Number(l.cantidad) || 0)), costo: Math.max(0, Math.round(Number(l.costo) || 0)), duda: l.duda ? String(l.duda) : "",
+        nuevo: { nombre: String(l.texto || ""), precio: 0, categoria: "Paquetes" } };
+      });
+      if (!ls.length) { setMsg("No se encontraron productos en la foto. Tome una foto más clara o escriba el pedido a mano."); return; }
+      setProveedor(String(r.proveedor || "")); setLineas(ls); setMsg("");
+    } catch (e) {
+      setMsg("No se pudo leer la factura (" + e.message + "). Intente otra vez o escríbala a mano.");
+    } finally { setLeyendo(false); }
+  };
+
+  const cambiar = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  const total = (lineas || []).reduce((a, l) => a + l.cantidad * l.costo, 0);
+
+  const guardar = async () => {
+    const ls = lineas.filter((l) => l.cantidad > 0);
+    if (!ls.length) return toast("Escriba al menos un producto con unidades", true);
+    if (ls.some((l) => !l.producto_id && (!l.nuevo.nombre.trim() || !l.nuevo.precio))) return toast("A los productos nuevos les falta nombre o precio de venta", true);
+    setGuardando(true);
+    try {
+      let orden = productos.reduce((a, p) => Math.max(a, p.orden || 0), 0);
+      for (const l of ls) {
+        if (!l.producto_id) {
+          const id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+          await rest("productos", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ id, nombre: l.nuevo.nombre.trim(), precio: l.nuevo.precio, categoria: l.nuevo.categoria, costo: l.costo || null, stock: 0, orden: ++orden }) });
+          l.producto_id = id;
+        }
+      }
+      await rpc("registrar_pedido", { p: { proveedor: proveedor.trim(), total, items: ls.map((l) => ({ producto_id: l.producto_id, nombre: productos.find((p) => p.id === l.producto_id)?.nombre || l.nuevo.nombre, cantidad: l.cantidad, costo: l.costo || null,
+        texto: l.texto || null, texto_norm: l.texto ? normTexto(l.texto) : null })) } });
+      toast("Pedido guardado. El inventario ya se actualizó ✓");
+      setFotos([]); setLineas(null); setProveedor(""); onGuardado();
+    } catch (e) { toast("No se pudo guardar el pedido: " + e.message, true); }
+    finally { setGuardando(false); }
+  };
+
+  if (!lineas) return (
+    <section className="card" style={{ maxWidth: 820, margin: "0 auto" }}>
+      <h2>Recibir un pedido</h2>
+      <p className="muted">Tome una foto de la factura. Si tiene varias hojas, tome una foto de cada una.</p>
+      <label className="shot">📷 {fotos.length ? "Agregar otra foto" : "Tomar foto de la factura"}
+        <input type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => { setFotos((f) => [...f, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
+      </label>
+      <div className="thumbs">{fotos.map((f, i) => <img key={i} alt="Factura" src={URL.createObjectURL(f)} />)}</div>
+      <div className="two">
+        <button className="btn" onClick={() => { setLineas([lineaVacia()]); setProveedor(""); }}>Escribir a mano</button>
+        <button className="btn pri big" disabled={!fotos.length || leyendo} onClick={leer}>{leyendo ? "Leyendo…" : "Leer factura"}</button>
+      </div>
+      {msg && <p className="muted">{msg}</p>}
+      <p className="muted">🔫 ¿Tiene el lector? Escanee cada producto que llegó: cada escaneo suma 1 unidad.</p>
+      {modalCodigo}
+    </section>
+  );
+
+  return (
+    <section style={{ maxWidth: 900, margin: "0 auto" }}>
+      <h2>Revise el pedido</h2>
+      <p className="muted">Corrija lo que esté mal. La cantidad es en <b>unidades</b> y el costo es <b>por unidad</b>.
+        Lo que asigne aquí <b>se recuerda</b>: la próxima factura ya lo trae asignado.
+        Con el lector, cada producto escaneado <b>suma 1 unidad</b>.</p>
+      {modalCodigo}
+      {lineas.some((l) => l.texto) && (
+        <p className="chip fija" style={{ fontSize: 15, padding: "6px 12px" }}>
+          {lineas.filter((l) => l.aprendido).length} de {lineas.filter((l) => l.texto).length} productos reconocidos por facturas anteriores
+        </p>
+      )}
+      <label className="lb">Proveedor</label>
+      <input className="in" value={proveedor} onChange={(e) => setProveedor(e.target.value)} />
+      <div style={{ marginTop: 12 }}>
+        {lineas.map((l, i) => (
+          <div className="rl" key={i}>
+            {l.texto && <div className="muted">En la factura: <b>{l.texto}</b> {l.aprendido ? <span className="chip fija">Reconocido ✓</span> : !l.producto_id ? <span className="chip diaria">Asígnelo una vez</span> : null}</div>}
+            <div className="f">
+              <div><label>Producto</label>
+                <select className="in" value={l.producto_id} onChange={(e) => { cambiar(i, "producto_id", e.target.value); cambiar(i, "aprendido", false); }}>
+                  <option value="">➕ Producto nuevo</option>
+                  {activos.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                </select></div>
+              <div><label>Unidades</label><input className="in" inputMode="numeric" value={l.cantidad || ""} onChange={(e) => cambiar(i, "cantidad", parseInt(e.target.value.replace(/\D/g, ""), 10) || 0)} /></div>
+              <div><label>Costo c/u</label><Plata value={l.costo} onChange={(v) => cambiar(i, "costo", v)} /></div>
+            </div>
+            {!l.producto_id && (
+              <div className="f" style={{ marginTop: 8 }}>
+                <div><label>Nombre del producto nuevo</label><input className="in" value={l.nuevo.nombre} onChange={(e) => cambiar(i, "nuevo", { ...l.nuevo, nombre: e.target.value })} /></div>
+                <div><label>Precio de venta</label><Plata value={l.nuevo.precio} onChange={(v) => cambiar(i, "nuevo", { ...l.nuevo, precio: v })} /></div>
+                <div><label>Tipo</label><select className="in" value={l.nuevo.categoria} onChange={(e) => cambiar(i, "nuevo", { ...l.nuevo, categoria: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></div>
+              </div>
+            )}
+            {l.duda && <div className="doubt">⚠ {l.duda}</div>}
+            <button className="link" onClick={() => setLineas((ls) => ls.filter((_, j) => j !== i))}>Quitar esta línea</button>
+          </div>
+        ))}
+      </div>
+      <button className="btn full" onClick={() => setLineas((ls) => [...ls, lineaVacia()])}>+ Agregar otro producto</button>
+      <div className="total"><span>Total del pedido</span><strong>{fmtMoney(total)}</strong></div>
+      <div className="two">
+        <button className="btn" onClick={() => { setLineas(null); setFotos([]); }}>Cancelar</button>
+        <button className="btn ok big" disabled={guardando} onClick={guardar}>{guardando ? "Guardando…" : "Guardar pedido"}</button>
+      </div>
+    </section>
+  );
+}
+
+// ---------- Inventario ----------
+const nivel = (st) => (st <= 3 ? "bajo" : st <= 8 ? "medio" : "ok");
+export function Inventario({ productos, perfil, onCambio, toast }) {
+  const [q, setQ] = useState("");
+  const [filtro, setFiltro] = useState("todos");
+  const [ed, setEd] = useState(null);
+  const [conteo, setConteo] = useState(false);
+  const admin = perfil.rol === "admin";
+  const activos = productos.filter((p) => p.activo);
+  const { modal: modalCodigo } = useEscaner(activos, (p) => {
+    if (admin) setEd({ ...p }); else toast(`${p.nombre}: quedan ${p.stock} · ${fmtMoney(p.precio)}`);
+  }, toast, { activo: !conteo && !ed, conUnidades: admin, alCrear: false, onCreado: onCambio });
+  if (conteo) return <Conteo productos={activos} toast={toast} onSalir={() => { setConteo(false); onCambio(); }} />;
+  const bajos = activos.filter((p) => p.stock <= 3).length;
+  const sinCosto = activos.filter((p) => p.costo == null).length;
+  const valor = activos.reduce((a, p) => a + Math.max(0, p.stock) * (p.costo || 0), 0);
+  const lista = activos.filter((p) => (!q || norm(p.nombre).includes(norm(q)))
+    && (filtro === "todos" || (filtro === "bajo" ? p.stock <= 3 : p.costo == null)));
+  const grupos = CATS.map((c) => [c, lista.filter((p) => p.categoria === c).sort((x, y) => x.stock - y.stock || x.nombre.localeCompare(y.nombre))])
+    .concat([["Otros", lista.filter((p) => !CATS.includes(p.categoria))]]).filter(([, ps]) => ps.length);
+  return (
+    <section>
+      <div className="kpis">
+        <div className="kpi"><small>Productos</small><b>{activos.length}</b></div>
+        <div className="kpi"><small>Por acabarse (3 o menos)</small><b style={{ color: bajos ? "var(--bad)" : undefined }}>{bajos}</b></div>
+        <div className="kpi"><small>Sin costo cargado</small><b>{sinCosto}</b></div>
+        <div className="kpi"><small>Valor del inventario (a costo)</small><b>{fmtMoney(valor)}</b></div>
+      </div>
+      <p className="muted">🔫 Con el lector: escanee un producto para {admin ? "abrirlo" : "ver cuántas quedan"}. Si es nuevo, le pregunta qué producto es y lo aprende.</p>
+      {!admin && <p className="muted">Para corregir precios o unidades, avísele al administrador. Los pedidos nuevos se cargan en "Recibir pedido".</p>}
+      <div className="row" style={{ marginBottom: 10 }}>
+        <input className="in grow" type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+        {admin && <button className="btn pri" onClick={() => setConteo(true)}>Hacer conteo</button>}
+        {admin && <button className="btn" onClick={() => setEd({ nuevo: true, nombre: "", precio: 0, costo: null, stock: 0, categoria: "Paquetes" })}>+ Producto nuevo</button>}
+      </div>
+      <div className="pills">
+        {[["todos", "Todos"], ["bajo", `Por acabarse (${bajos})`], ["sincosto", `Sin costo (${sinCosto})`]].map(([k, l]) => (
+          <button key={k} className="pill" aria-pressed={filtro === k} onClick={() => setFiltro(k)}>{l}</button>
+        ))}
+      </div>
+      {grupos.map(([cat, ps]) => (
+        <div key={cat} className="invgrupo">
+          <h3>{cat} <span className="muted">· {ps.length}</span></h3>
+          <div className="list">
+            {ps.map((p) => {
+              const gana = p.costo != null ? p.precio - p.costo : null;
+              return (
+                <button key={p.id} className="invrow" disabled={!admin} onClick={() => setEd({ ...p })}>
+                  <span className="nom">
+                    <b>{p.nombre}</b>
+                    <small>Precio {fmtMoney(p.precio)} · {p.costo != null ? <>Costo {fmtMoney(p.costo)} · Gana {fmtMoney(gana)}{p.precio ? ` (${Math.round((gana / p.precio) * 100)}%)` : ""}</> : <span className="sinc">sin costo</span>}</small>
+                  </span>
+                  <span className={"stk " + nivel(p.stock)}><b>{p.stock}</b><small>und</small></span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {!grupos.length && <p className="empty">{activos.length ? "No hay productos con ese filtro." : "Cargando productos…"}</p>}
+      {modalCodigo}
+      {ed && <EditarProducto p={ed} perfil={perfil} productos={productos} onClose={() => setEd(null)} onListo={() => { setEd(null); onCambio(); }} toast={toast} />}
+    </section>
+  );
+}
+
+// Conteo físico: escribir unidades contadas y costo de todos los productos en una sola pantalla
+function Conteo({ productos, toast, onSalir }) {
+  const [vals, setVals] = useState({}); // id -> { stock, costo }
+  const [guardando, setGuardando] = useState(false);
+  const [q, setQ] = useState("");
+  const poner = (id, k, v) => setVals((o) => ({ ...o, [id]: { ...o[id], [k]: v } }));
+  // Lector: cada escaneo suma 1 a lo contado de ese producto (empieza en 0)
+  const [ultimo, setUltimo] = useState(null);
+  const { modal: modalCodigo, todos } = useEscaner(productos, (p) => {
+    const n = (vals[p.id]?.stock ?? 0) + 1;
+    poner(p.id, "stock", n); setUltimo(p.id); toast(`${p.nombre}: ${n}`);
+    setTimeout(() => document.getElementById("cnt-" + p.id)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+  }, toast);
+  const cambiados = Object.entries(vals).filter(([id, v]) => {
+    const p = todos.find((x) => x.id === id);
+    return p && ((v.stock !== undefined && v.stock !== p.stock) || (v.costo !== undefined && v.costo !== (p.costo ?? 0)));
+  });
+  const guardar = async () => {
+    setGuardando(true);
+    let ok = 0;
+    try {
+      for (const [id, v] of cambiados) {
+        const body = {};
+        if (v.stock !== undefined) body.stock = v.stock;
+        if (v.costo !== undefined) body.costo = v.costo || null;
+        await rest(`productos?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify(body) });
+        ok++;
+      }
+      toast(`Conteo guardado: ${ok} productos actualizados ✓`); onSalir();
+    } catch (e) { toast(`Se guardaron ${ok}. Error: ${e.message}`, true); }
+    finally { setGuardando(false); }
+  };
+  const lista = todos.filter((p) => !q || norm(p.nombre).includes(norm(q)));
+  return (
+    <section>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <h2 className="grow" style={{ margin: 0 }}>Conteo de inventario</h2>
+        <button className="btn" onClick={() => (cambiados.length ? confirm("¿Salir sin guardar?") : true) && onSalir()}>Salir</button>
+        <button className="btn ok" disabled={!cambiados.length || guardando} onClick={guardar}>{guardando ? "Guardando…" : `Guardar (${cambiados.length})`}</button>
+      </div>
+      <p className="muted">Escriba lo que contó y el costo por unidad. Solo se guardan los productos que cambie. Deje en blanco lo que no quiera cambiar.
+        <br />🔫 Con el lector: escanee cada unidad que cuente; cada escaneo suma 1 a ese producto.</p>
+      {modalCodigo}
+      <input className="in" style={{ marginBottom: 10 }} type="search" placeholder="Buscar producto…" value={q} onChange={(e) => setQ(e.target.value)} />
+      {CATS.map((cat) => {
+        const ps = lista.filter((p) => p.categoria === cat);
+        if (!ps.length) return null;
+        return (
+          <div key={cat} className="invgrupo">
+            <h3>{cat}</h3>
+            <div className="list">
+              <div className="conteo h"><span>Producto</span><span>Contadas</span><span>Costo c/u</span></div>
+              {ps.map((p) => {
+                const v = vals[p.id] || {};
+                return (
+                  <div key={p.id} id={"cnt-" + p.id} className={"conteo" + (v.stock !== undefined || v.costo !== undefined ? " cambiado" : "")}
+                    style={ultimo === p.id ? { outline: "3px solid var(--or)", outlineOffset: 2, borderRadius: 10 } : undefined}>
+                    <span><b>{p.nombre}</b><small>Sistema: {p.stock} und{p.costo != null ? ` · costo ${fmtMoney(p.costo)}` : ""}</small></span>
+                    <input className="in" inputMode="numeric" placeholder={String(p.stock)} value={v.stock ?? ""}
+                      onChange={(e) => { const t = e.target.value.replace(/\D/g, ""); poner(p.id, "stock", t === "" ? undefined : parseInt(t, 10)); }} />
+                    <Plata value={v.costo ?? 0} placeholder={p.costo != null ? fmtMoney(p.costo) : "$0"}
+                      onChange={(c) => poner(p.id, "costo", c || undefined)} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      <button className="btn ok big full" disabled={!cambiados.length || guardando} onClick={guardar}>{guardando ? "Guardando…" : `Guardar conteo (${cambiados.length} productos)`}</button>
+    </section>
+  );
+}
+
+function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
+  const [d, setD] = useState(p);
+  const [compras, setCompras] = useState(null);
+  const [cods, setCods] = useState([]);
+  const [codNuevo, setCodNuevo] = useState("");
+  const admin = perfil.rol === "admin";
+  const cargarCods = async () => { if (p.nuevo) return; try { setCods(await rest(`codigos_barra?producto_id=eq.${encodeURIComponent(p.id)}&select=codigo`) || []); } catch { /* nada */ } };
+  useCada(cargarCods, 600000, [p.id]);
+  const agregarCod = async () => {
+    const c = codNuevo.trim(); if (c.length < 4) return;
+    try { await rest("codigos_barra", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ codigo: c, producto_id: p.id }) }); setCodNuevo(""); pito(true); cargarCods(); }
+    catch (e) { pito(false); toast(/duplicate|23505/.test(e.message) ? "Ese código ya es de otro producto" : e.message, true); }
+  };
+  const quitarCod = async (c) => { try { await rest(`codigos_barra?codigo=eq.${encodeURIComponent(c)}`, { method: "DELETE", prefer: "return=minimal" }); cargarCods(); } catch (e) { toast(e.message, true); } };
+  useCada(async () => {
+    if (p.nuevo) return;
+    try {
+      const filtro = encodeURIComponent(JSON.stringify([{ producto_id: p.id }]));
+      const ps = await rest(`pedidos?items=cs.${filtro}&select=fecha,proveedor,items&order=creado_en.desc&limit=8`);
+      setCompras((ps || []).map((x) => ({ ...x, it: (x.items || []).find((i) => i.producto_id === p.id) })).filter((x) => x.it));
+    } catch { setCompras([]); }
+  }, 600000, [p.id]);
+  const guardar = async () => {
+    if (!d.nombre.trim()) return toast("Escriba el nombre", true);
+    try {
+      const body = { nombre: d.nombre.trim(), precio: d.precio, costo: d.costo || null, stock: d.stock, categoria: d.categoria, activo: d.activo !== false };
+      if (d.nuevo) await rest("productos", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ ...body, id: "p" + Date.now().toString(36), orden: productos.reduce((a, x) => Math.max(a, x.orden || 0), 0) + 1 }) });
+      else await rest(`productos?id=eq.${encodeURIComponent(p.id)}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify(admin ? body : { stock: d.stock }) });
+      toast("Guardado ✓"); onListo();
+    } catch (e) { toast("No se pudo guardar: " + e.message, true); }
+  };
+  return (
+    <Modal onClose={onClose}>
+      <h3>{d.nuevo ? "Producto nuevo" : d.nombre}</h3>
+      {admin && <><label className="lb">Nombre</label><input className="in" value={d.nombre} onChange={(e) => setD({ ...d, nombre: e.target.value })} /></>}
+      {admin && <div className="two">
+        <div><label className="lb">Precio de venta</label><Plata value={d.precio} onChange={(v) => setD({ ...d, precio: v })} /></div>
+        <div><label className="lb">Costo</label><Plata value={d.costo} onChange={(v) => setD({ ...d, costo: v })} /></div>
+      </div>}
+      <label className="lb">Unidades que hay (conteo)</label>
+      <input className="in money" inputMode="numeric" value={d.stock} onChange={(e) => setD({ ...d, stock: parseInt(e.target.value.replace(/[^\d-]/g, ""), 10) || 0 })} />
+      {admin && <><label className="lb">Tipo</label><select className="in" value={d.categoria} onChange={(e) => setD({ ...d, categoria: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></>}
+      {!d.nuevo && (
+        <>
+          <label className="lb">Códigos de barras</label>
+          {cods.length > 0 && <div className="pills" style={{ marginBottom: 8 }}>{cods.map((c) => (
+            <span key={c.codigo} className="chip">{c.codigo}{admin && <button className="link" style={{ marginLeft: 6 }} onClick={() => quitarCod(c.codigo)}>✕</button>}</span>
+          ))}</div>}
+          <input className="in" placeholder="Toque aquí y escanee el producto" value={codNuevo} onChange={(e) => setCodNuevo(e.target.value.trim())}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); agregarCod(); } }} />
+        </>
+      )}
+      {!d.nuevo && compras && compras.length > 0 && (
+        <>
+          <label className="lb">Últimas compras</label>
+          <ul className="calc" style={{ marginTop: 0 }}>
+            {compras.map((c, i) => (
+              <li key={i}><span>{c.fecha.slice(8, 10)}/{c.fecha.slice(5, 7)} · {c.proveedor || "Sin proveedor"} · {c.it.cantidad} und</span>
+                <b>{c.it.costo != null ? fmtMoney(c.it.costo) : "—"}</b></li>
+            ))}
+          </ul>
+          <p className="muted">El costo del producto es el promedio de lo que hay en la nevera, según lo que costó cada compra.</p>
+        </>
+      )}
+      {admin && !d.nuevo && <label className="check"><input type="checkbox" checked={d.activo === false} onChange={(e) => setD({ ...d, activo: !e.target.checked })} /> Ya no se vende (ocultar)</label>}
+      <div className="two" style={{ marginTop: 14 }}><button className="btn" onClick={onClose}>Volver</button><button className="btn dark big" onClick={guardar}>Guardar</button></div>
+    </Modal>
+  );
+}
+
+// ---------- Cuentas de un grupo de ventas ----------
+export function resumen(ventas) {
+  const r = { total: 0, efectivo: 0, bold: 0, canchas: 0, cafeteria: 0, ganancia: 0, sinCosto: false, bonos: 0, cortesias: 0, costoCortesias: 0, nCortesias: 0 };
+  for (const v of ventas) {
+    if (v.metodo === "cortesia") {
+      // Regalos: no son ingreso; se cuentan aparte (valor a precio de venta y lo que costaron)
+      r.cortesias += v.total; r.nCortesias++;
+      for (const i of v.items || []) if (i.tipo !== "cancha" && i.costo != null) r.costoCortesias += i.costo * i.cantidad;
+      continue;
+    }
+    r.total += v.total; r.efectivo += v.efectivo; r.bold += v.bold;
+    for (const i of v.items || []) {
+      const sub = (i.precio || 0) * (i.cantidad || 0);
+      if (i.tipo === "cancha") { r.canchas += sub; if (i.bono) r.bonos++; }
+      else { r.cafeteria += sub; if (i.costo == null) r.sinCosto = true; else r.ganancia += sub - i.costo * i.cantidad; }
+    }
+  }
+  return r;
+}
+const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro (bono)", "bad"], cortesia: ["Cortesía", "especial"] };
+
+export function VentasDia({ ventas, onAnulada, toast, perfil }) {
+  const [conf, setConf] = useState(null);
+  const r = resumen(ventas);
+  return (
+    <section>
+      <div className="kpis">
+        <div className="kpi main"><small>Vendido hoy</small><b>{fmtMoney(r.total)}</b></div>
+        <div className="kpi"><small>Canchas</small><b>{fmtMoney(r.canchas)}</b></div>
+        <div className="kpi"><small>Cafetería</small><b>{fmtMoney(r.cafeteria)}</b></div>
+        <div className="kpi"><small>Efectivo</small><b>{fmtMoney(r.efectivo)}</b></div>
+        <div className="kpi"><small>Bold / QR</small><b>{fmtMoney(r.bold)}</b></div>
+        <div className="kpi"><small>Ganancia cafetería{r.sinCosto ? " *" : ""}</small><b>{fmtMoney(r.ganancia)}</b></div>
+        {r.nCortesias > 0 && <div className="kpi"><small>Cortesías ({r.nCortesias})</small><b style={{ color: "var(--pur)" }}>{fmtMoney(r.cortesias)}</b></div>}
+      </div>
+      {r.sinCosto && <p className="muted">* Algunos productos todavía no tienen costo, así que no cuentan en la ganancia.</p>}
+      <div className="list">
+        {ventas.length ? ventas.map((v) => (
+          <div className="li" key={v.id}>
+            <span className="t">{new Date(v.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</span>
+            <div>{(v.items || []).map((i) => (i.tipo === "cancha" ? i.nombre : `${i.cantidad} × ${i.nombre}`)).join(", ")}<br />
+              <span className={"chip " + METODO[v.metodo][1]}>{METODO[v.metodo][0]}{v.metodo === "dividido" ? `: ${fmtMoney(v.efectivo)} efectivo + ${fmtMoney(v.bold)} Bold` : ""}{v.metodo === "cortesia" ? ` · autorizó ${v.autorizado_nombre}` : ""}</span>
+              {v.motivo && <div className="muted">Motivo: {v.motivo}</div>}</div>
+            <div className="r">{fmtMoney(v.total)}{perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
+          </div>
+        )) : <p className="empty">Todavía no hay ventas hoy.</p>}
+      </div>
+      {conf && <Confirmar titulo="¿Anular esta venta?" texto={`${fmtMoney(conf.total)} · ${METODO[conf.metodo][0]}. Solo anule si fue un error. Los productos vuelven al inventario.`} si="Sí, anular"
+        onNo={() => setConf(null)} onSi={async () => { try { await rpc("anular_venta", { p_id: conf.id }); toast("Venta anulada"); setConf(null); onAnulada(); } catch (e) { toast("No se pudo anular: " + e.message, true); } }} />}
+    </section>
+  );
+}
+
+// ---------- Cierre de caja ----------
+export function Cierre({ ventas, perfil, toast }) {
+  const [base, setBase] = useState(0);
+  const [contado, setContado] = useState(0);
+  const [hayConteo, setHayConteo] = useState(false);
+  const [guardado, setGuardado] = useState(null);
+  const hoy = hoyYMD();
+  useCada(async () => { try { const c = await rest(`cierres?fecha=eq.${hoy}`); setGuardado(c?.[0] || null); } catch { /* reintenta */ } }, 60000, [hoy]);
+  const r = resumen(ventas);
+  const esperado = base + r.efectivo, dif = contado - esperado;
+  const guardar = async () => {
+    if (!hayConteo) return toast("Escriba el efectivo que contó", true);
+    try {
+      const row = { fecha: hoy, quien: perfil.nombre, base, efectivo_ventas: r.efectivo, bold_ventas: r.bold, canchas: r.canchas, cafeteria: r.cafeteria, total: r.total, contado, esperado, diferencia: dif, ventas: ventas.length, creado_en: new Date().toISOString() };
+      await rest("cierres?on_conflict=fecha", { method: "POST", prefer: "resolution=merge-duplicates,return=minimal", body: JSON.stringify(row) });
+      setGuardado(row); toast("Cierre guardado ✓");
+    } catch (e) { toast("No se pudo guardar el cierre: " + e.message, true); }
+  };
+  return (
+    <section className="cols2">
+      <div className="card">
+        <h2>Cierre de hoy</h2>
+        <p className="muted">Hoy {new Date().toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" })} · cierra {perfil.nombre}</p>
+        <label className="lb">Base con la que abrió la caja</label>
+        <Plata value={base} onChange={setBase} />
+        <label className="lb">Efectivo que contó al cerrar</label>
+        <Plata value={contado} onChange={(v) => { setContado(v); setHayConteo(true); }} />
+        {hayConteo && <div className={"change " + (dif === 0 ? "ok" : "bad")}>{dif === 0 ? "La caja cuadra" : dif < 0 ? "Falta dinero" : "Sobra dinero"}<strong>{dif === 0 ? "✓" : fmtMoney(Math.abs(dif))}</strong></div>}
+        <button className="btn dark big full" style={{ marginTop: 14 }} onClick={guardar}>Guardar cierre</button>
+        {guardado && <p className="muted">Cierre guardado por {guardado.quien || "—"}. Diferencia: {fmtMoney(guardado.diferencia)}. Puede guardarlo otra vez si corrige algo.</p>}
+      </div>
+      <div className="card">
+        <h2>Cuentas del día</h2>
+        <ul className="calc">
+          <li><span>Base de caja</span><b>{fmtMoney(base)}</b></li>
+          <li><span>Ventas en efectivo</span><b>{fmtMoney(r.efectivo)}</b></li>
+          <li><span><b>Debe haber en caja</b></span><b>{fmtMoney(esperado)}</b></li>
+          <li><span>Ventas por Bold / QR</span><b>{fmtMoney(r.bold)}</b></li>
+          <li><span>Canchas</span><b>{fmtMoney(r.canchas)}</b></li>
+          <li><span>Cafetería</span><b>{fmtMoney(r.cafeteria)}</b></li>
+          <li><span>Total vendido</span><b>{fmtMoney(r.total)}</b></li>
+        </ul>
+        <p className="muted">Revise que el total de Bold coincida con lo que muestra la app de Bold.</p>
+      </div>
+    </section>
+  );
+}
