@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import "./staff.css";
-import { entrar, salir, sesionActual, rest, hoyYMD } from "../lib/api.js";
+import { entrar, salir, sesionActual, rest, hoyYMD, fmtMoney } from "../lib/api.js";
 import { useToast, useCada } from "./comun.jsx";
 import { Dia, NuevaReserva } from "./Dia.jsx";
 import { Vender, Pedido, Inventario, VentasDia, Cierre, lineaCancha } from "./Caja.jsx";
@@ -8,6 +8,7 @@ import { Informe } from "./Informe.jsx";
 import { Equipo } from "./Equipo.jsx";
 import { PorConfirmar } from "./PorConfirmar.jsx";
 import { PorCobrar } from "./PorCobrar.jsx";
+import { leerCola, leerErrores, subirCola, ventasDeLaCola, descartarError } from "../lib/cola.js";
 
 function Login({ onEntrar }) {
   const [usuario, setUsuario] = useState("");
@@ -49,14 +50,23 @@ function Panel({ perfil, onSalir }) {
   const [tab, setTab] = useState("dia");
   const [canchas, setCanchas] = useState([]);
   const [tarifas, setTarifas] = useState([]);
-  const [productos, setProductos] = useState([]);
-  const [ventas, setVentas] = useState([]);
+  const [productosServidor, setProductos] = useState([]);
+  const [ventasServidor, setVentas] = useState([]);
+  const [cola, setCola] = useState(leerCola());
+  const [errores, setErrores] = useState(leerErrores());
+  const [enLinea, setEnLinea] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
   const [carrito, setCarrito] = useState([]);
   const [previo, setPrevio] = useState(null);
   const [err, setErr] = useState("");
   const [visto, setVisto] = useState(null);
   const [toastVista, toast] = useToast();
   const admin = perfil.rol === "admin";
+  // Lo vendido sin internet todavía no está descontado en el servidor: se descuenta aquí
+  const productos = useMemo(() => {
+    const menos = {};
+    for (const v of leerCola()) for (const i of v.items || []) if (i.tipo === "producto") menos[i.producto_id] = (menos[i.producto_id] || 0) + i.cantidad;
+    return Object.keys(menos).length ? productosServidor.map((p) => (menos[p.id] ? { ...p, stock: p.stock - menos[p.id] } : p)) : productosServidor;
+  }, [productosServidor, cola]);
   const caja = admin || perfil.rol === "caja"; // vendedor: solo reservas de canchas
 
   useEffect(() => {
@@ -64,6 +74,23 @@ function Panel({ perfil, onSalir }) {
       .then(([c, t]) => { setCanchas(c || []); setTarifas(t || []); })
       .catch((e) => setErr("No se pudo conectar. Revise el internet. " + e.message));
   }, []);
+  // Sin internet: las ventas quedan en la tablet; se suben solas cuando vuelve
+  useEffect(() => {
+    const cambio = () => { setCola(leerCola()); setErrores(leerErrores()); };
+    const online = () => { setEnLinea(true); subir(); };
+    const offline = () => setEnLinea(false);
+    window.addEventListener("arena-cola", cambio); window.addEventListener("online", online); window.addEventListener("offline", offline);
+    return () => { window.removeEventListener("arena-cola", cambio); window.removeEventListener("online", online); window.removeEventListener("offline", offline); };
+  }, []);
+  const subir = async () => {
+    const n = await subirCola();
+    if (n) { toast(`Volvió el internet: ${n} venta(s) subidas ✓`); cargarVentas(); cargarProductos(); }
+  };
+  useCada(subir, 15000, []);
+  const ventas = useMemo(() => {
+    const ids = new Set(ventasServidor.map((v) => v.id_local).filter(Boolean));
+    return [...ventasDeLaCola(hoyYMD()).filter((v) => !ids.has(v.id_local)), ...ventasServidor];
+  }, [ventasServidor, cola]);
   const cargarProductos = async () => { try { setProductos(await rest("productos?order=orden.asc") || []); } catch { /* reintenta */ } };
   const cargarVentas = async () => {
     try { setVentas(await rest(`ventas?fecha=eq.${hoyYMD()}&anulada=is.false&order=creado_en.desc`) || []); setVisto(new Date()); setErr(""); }
@@ -142,13 +169,28 @@ function Panel({ perfil, onSalir }) {
         <button className="st-out" onClick={onSalir}>Salir</button>
       </header>
       <main className="st-main">
-        {err && <p className="err">{err}</p>}
+        {(!enLinea || cola.length > 0) && (
+          <div className={"offline" + (enLinea ? " subiendo" : "")}>
+            {!enLinea ? <b>⚠️ Sin internet.</b> : <b>⏳ Subiendo ventas…</b>}{" "}
+            {caja ? `Pueden seguir vendiendo: las ventas se guardan en la tablet${cola.length ? ` (${cola.length} por subir)` : ""} y se suben solas cuando vuelva.` : "Las reservas se pueden ver, pero para crear o cambiar se necesita internet."}
+          </div>
+        )}
+        {errores.length > 0 && caja && (
+          <div className="err">
+            <b>{errores.length} venta(s) hechas sin internet no se pudieron subir.</b> Avísele a Cristian o Daniela.
+            {admin && errores.map((v) => <div key={v.id_local} className="row" style={{ marginTop: 6 }}>
+              <span className="grow">{new Date(v.hecha_en).toLocaleString("es-CO")} · {fmtMoney(v.total)} · {(v.items || []).map((i) => i.nombre).join(", ")} — {v.error}</span>
+              <button className="btn" onClick={() => descartarError(v.id_local)}>Quitar</button>
+            </div>)}
+          </div>
+        )}
+        {err && enLinea && <p className="err">{err}</p>}
         {tab === "pendientes" && <PorConfirmar pendientes={pendientes} tarifas={tarifas} perfil={perfil} toast={toast} onCambio={cargarPendientes}
           avisos={avisos} onActivarAvisos={async () => { try { setAvisos(await Notification.requestPermission()); } catch { setAvisos("unsupported"); } }} />}
         {tab === "dia" && <Dia canchas={canchas} tarifas={tarifas} perfil={perfil} cobradas={cobradas} toast={toast}
           onCobrar={(r, fecha) => { setCarrito((c) => (c.some((l) => l.key === "r" + r.id + fecha) ? c : [...c, lineaCancha(r, fecha, tarifas)])); setTab("vender"); }}
           onNueva={(p) => { setPrevio(p); setTab("nueva"); }} />}
-        {tab === "vender" && caja && <Vender perfil={perfil} productos={productos} tarifas={tarifas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
+        {tab === "vender" && caja && <Vender perfil={perfil} productos={productos} tarifas={tarifas} canchas={canchas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
           onVendido={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "nueva" && <NuevaReserva key={JSON.stringify(previo)} canchas={canchas} tarifas={tarifas} perfil={perfil} previo={previo} toast={toast}
           onListo={() => setTab("dia")} />}

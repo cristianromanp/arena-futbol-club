@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
-import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD } from "../lib/api.js";
+import { venderSeguro, leerCola } from "../lib/cola.js";
+import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD, precioCancha } from "../lib/api.js";
 import { Modal, Confirmar, Billetes, Plata, CATS, useCada, useLector, pito, pareceCodigo } from "./comun.jsx";
 import { valorReserva } from "./Dia.jsx";
 
@@ -103,7 +104,9 @@ function useEscaner(productos, onProducto, toast, { activo = true, conUnidades =
 }
 
 // ---------- Vender ----------
-export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
+export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
+  const [valorDe, setValorDe] = useState(null); // línea de cancha a la que se le cambia el valor
+  const [extra, setExtra] = useState(false);
   const [cat, setCat] = useState("Canchas");
   const [q, setQ] = useState("");
   const [hoy, setHoy] = useState([]);
@@ -129,18 +132,19 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
     if (cat === "Canchas") setCat("Todo");
   }, toast, { activo: !pago, onCreado: onVendido });
 
+  const avisoGuardado = (r, txt) => toast(r.enLinea ? txt : "Sin internet: quedó guardada en la tablet y se sube sola cuando vuelva ✓");
   const registrar = async (metodo, recibido, bold, nota) => {
     const efectivo = total - bold;
     const items = carrito.map(({ key, ex, ...it }) => it);
-    await rpc("registrar_venta", { p: { metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items, nota } });
-    setCarrito([]); setPago(null); toast("Venta guardada ✓"); onVendido();
+    const r = await venderSeguro({ metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items, nota });
+    setCarrito([]); setPago(null); avisoGuardado(r, "Venta guardada ✓"); onVendido();
   };
   const registrarDebe = async ({ cliente, pagoAhora, metodo, nota, cliente_id }) => {
     const items = carrito.map(({ key, ex, ...it }) => it);
     const met = pagoAhora === 0 ? "debe" : metodo;
     const bold = met === "bold" ? pagoAhora : 0, efectivo = met === "efectivo" ? pagoAhora : 0;
-    await rpc("registrar_venta", { p: { metodo: met, total, efectivo, bold, recibido: efectivo, vueltas: 0, items, nota, debe: total - pagoAhora, cliente, cliente_id } });
-    setCarrito([]); setPago(null); toast(`Guardado ✓ ${cliente} queda debiendo ${fmtMoney(total - pagoAhora)}`); onVendido();
+    const r = await venderSeguro({ metodo: met, total, efectivo, bold, recibido: efectivo, vueltas: 0, items, nota, debe: total - pagoAhora, cliente, cliente_id });
+    setCarrito([]); setPago(null); avisoGuardado(r, `Guardado ✓ ${cliente} queda debiendo ${fmtMoney(total - pagoAhora)}`); onVendido();
   };
 
   return (
@@ -149,7 +153,8 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
         <div className="pills">
           {["Canchas", "Todo", ...CATS].map((c) => <button key={c} className="pill" aria-pressed={cat === c} onClick={() => setCat(c)}>{c === "Canchas" ? `Canchas de hoy (${porCobrar.length})` : c}</button>)}
         </div>
-        {cat === "Canchas" ? (
+        {cat === "Canchas" ? (<>
+          <button className="btn full" style={{ marginBottom: 12 }} onClick={() => setExtra(true)}>⏱️ Tiempo extra (media hora, una hora…)</button>
           <div className="pgrid">
             {porCobrar.length ? porCobrar.map((r) => {
               const v = valorReserva(r, tarifas);
@@ -157,7 +162,7 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
                 <b>{r.clientes?.nombre}</b><span>{fmtMoney(v.cobrar)}</span><small>{r.canchas?.nombre} · {horaBonita(r.hora)}</small></button>;
             }) : <p className="empty">No hay canchas pendientes por cobrar hoy.</p>}
           </div>
-        ) : (
+        </>) : (
           <>
             <input className="in" style={{ marginBottom: 12 }} type="search" placeholder="Buscar producto o escanear…" value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && pareceCodigo(q) && !lista.length) { e.preventDefault(); escaneado(q); setQ(""); } else if (e.key === "Enter" && codigos[q.trim()]) { e.preventDefault(); escaneado(q); setQ(""); } }} />
@@ -177,6 +182,7 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
             <li key={l.key}>
               <span className="nm">{l.nombre}</span><span className="sub">{fmtMoney(l.precio * l.cantidad)}</span>
               {l.ex && <span className="ex">{l.ex}</span>}
+              {l.tipo === "cancha" && <button className="link" style={{ gridColumn: "1 / -1", justifySelf: "start", fontSize: 15 }} onClick={() => setValorDe(l)}>Cambiar valor</button>}
               <div className="qty">
                 {l.tipo === "cancha" ? <button onClick={() => cambiar(l.key, -1)} aria-label="Quitar">×</button> : (
                   <><button onClick={() => cambiar(l.key, -1)} aria-label="Quitar uno">−</button><span className="n">{l.cantidad}</span><button onClick={() => cambiar(l.key, 1)} aria-label="Agregar uno">+</button></>
@@ -201,6 +207,10 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
         </>)}
         {carrito.length > 0 && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
       </aside>
+      {valorDe && <CambiarValor linea={valorDe} onClose={() => setValorDe(null)}
+        onListo={(nueva) => { setCarrito((c) => c.map((x) => (x.key === nueva.key ? nueva : x))); setValorDe(null); }} />}
+      {extra && <TiempoExtra canchas={canchas} tarifas={tarifas} onClose={() => setExtra(false)}
+        onListo={(linea) => { setCarrito((c) => [...c, linea]); setExtra(false); toast("Tiempo extra agregado al pedido"); }} />}
       {pago === "debe" && <Debe total={total} carrito={carrito} toast={toast} onClose={() => setPago(null)} onConfirmar={registrarDebe} />}
       {pago && pago !== "cortesia" && pago !== "debe" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
       {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
@@ -209,6 +219,74 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
     </div>
   );
 }
+
+
+// ---------- Cambiar el valor de una cancha (media hora, hora y media, valor acordado) ----------
+function CambiarValor({ linea, onClose, onListo }) {
+  const base = linea.tarifa || linea.precio_original || linea.precio;
+  const opciones = [["Media hora", Math.round(base / 2), 0.5], ["Una hora", base, 1], ["Hora y media", Math.round(base * 1.5), 1.5], ["Dos horas", base * 2, 2]];
+  const [valor, setValor] = useState(linea.precio);
+  const [horas, setHoras] = useState(linea.horas ?? 1);
+  const [motivo, setMotivo] = useState(linea.motivo_valor || "");
+  return (
+    <Modal onClose={onClose}>
+      <h3>Cambiar valor</h3>
+      <p className="muted" style={{ marginTop: 0 }}>{linea.nombre}<br />Valor normal de la hora: {fmtMoney(base)}</p>
+      <div className="pills">
+        {opciones.map(([t, v, h]) => <button key={t} className="pill" aria-pressed={valor === v && horas === h} onClick={() => { setValor(v); setHoras(h); }}>{t} · {fmtMoney(v)}</button>)}
+      </div>
+      <label className="lb">Valor a cobrar</label>
+      <Plata value={valor} onChange={(v) => { setValor(v); }} />
+      <label className="lb">¿Por qué? (obligatorio)</label>
+      <input className="in" value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ej.: jugaron media hora más / precio acordado con Cristian" />
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn ok big" disabled={motivo.trim().length < 3} onClick={() => onListo({
+          ...linea, precio: valor, horas, precio_original: linea.precio_original ?? linea.precio, motivo_valor: motivo.trim(),
+          ex: [linea.ex && !linea.motivo_valor ? linea.ex : null, `Valor cambiado: ${motivo.trim()}`].filter(Boolean).join(" · "),
+        })}>Usar {fmtMoney(valor)}</button>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- Tiempo extra en una cancha ----------
+function TiempoExtra({ canchas, tarifas, onClose, onListo }) {
+  const ahora = new Date().getHours();
+  const [cancha, setCancha] = useState(null);
+  const [min, setMin] = useState(30);
+  const [hora, setHora] = useState(Math.min(Math.max(ahora, 8), 22));
+  const tarifa = cancha ? precioCancha(tarifas, cancha.formato, `${String(hora).padStart(2, "0")}:00`) || 0 : 0;
+  const sugerido = Math.round((tarifa * min) / 60);
+  const [valor, setValor] = useState(null);
+  const v = valor ?? sugerido;
+  const [cliente, setCliente] = useState("");
+  return (
+    <Modal onClose={onClose}>
+      <h3>Tiempo extra</h3>
+      <label className="lb">¿En qué cancha?</label>
+      <div className="pills">{canchas.map((c) => <button key={c.id} className="pill" aria-pressed={cancha?.id === c.id} onClick={() => { setCancha(c); setValor(null); }}>{c.nombre}</button>)}</div>
+      <label className="lb">¿Cuánto tiempo?</label>
+      <div className="pills">{[[30, "Media hora"], [60, "Una hora"], [90, "Hora y media"]].map(([m, t]) => <button key={m} className="pill" aria-pressed={min === m} onClick={() => { setMin(m); setValor(null); }}>{t}</button>)}</div>
+      <label className="lb">¿A qué hora? (para saber la tarifa)</label>
+      <div className="pills">{HORAS_EXTRA.map((h) => <button key={h} className="pill" aria-pressed={hora === h} onClick={() => { setHora(h); setValor(null); }}>{horaBonita(`${String(h).padStart(2, "0")}:00`)}</button>)}</div>
+      <label className="lb">Nombre del cliente (opcional)</label>
+      <input className="in" value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Ej.: equipo de Juan" />
+      <label className="lb">Valor a cobrar {cancha && tarifa ? <span className="muted">(sugerido {fmtMoney(sugerido)})</span> : null}</label>
+      <Plata value={v} onChange={setValor} />
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn ok big" disabled={!cancha || v <= 0} onClick={() => onListo({
+          key: "x" + Date.now(), tipo: "cancha", extra: true, cancha: cancha.nombre, hora: `${String(hora).padStart(2, "0")}:00`, reserva_tipo: "extra",
+          nombre: `Tiempo extra ${min === 30 ? "media hora" : min === 60 ? "1 hora" : "1 hora y media"} · ${cancha.nombre}${cliente.trim() ? " · " + cliente.trim() : ""}`,
+          cliente: cliente.trim() || undefined, precio: v, cantidad: 1, horas: min / 60, tarifa,
+          ...(v !== sugerido ? { precio_original: sugerido, motivo_valor: "valor ajustado a mano", ex: `Valor sugerido ${fmtMoney(sugerido)}` } : {}),
+        })}>Agregar {fmtMoney(v)}</button>
+      </div>
+    </Modal>
+  );
+}
+const HORAS_EXTRA = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 export function lineaCancha(r, fecha, tarifas) {
   const v = valorReserva(r, tarifas);
@@ -765,7 +843,7 @@ export function VentasDia({ ventas, onAnulada, toast, perfil }) {
               {v.debe > 0 && <span className="chip bad" style={{ marginLeft: 6 }}>{v.cliente_nombre} quedó debiendo {fmtMoney(v.debe)}</span>}
               {v.motivo && <div className="muted">Motivo: {v.motivo}</div>}
               {v.nota && <div className="muted">📝 {v.nota}</div>}</div>
-            <div className="r">{fmtMoney(v.total)}{perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
+            <div className="r">{fmtMoney(v.total)}{v.sinSubir ? <><br /><span className="chip bad">Sin subir</span></> : perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
           </div>
         )) : <p className="empty">Todavía no hay ventas hoy.</p>}
       </div>
@@ -788,11 +866,13 @@ export function Cierre({ ventas, perfil, toast }) {
   const esperado = base + r.efectivo, dif = contado - esperado;
   const guardar = async () => {
     if (!hayConteo) return toast("Escriba el efectivo que contó", true);
+    const sinSubir = leerCola().length;
+    if (sinSubir) return toast(`Hay ${sinSubir} venta(s) guardadas en la tablet sin subir. Espere a que vuelva el internet para cerrar.`, true);
     try {
       const row = { fecha: hoy, quien: perfil.nombre, base, efectivo_ventas: r.efectivo, bold_ventas: r.bold, canchas: r.canchas, cafeteria: r.cafeteria, total: r.total, contado, esperado, diferencia: dif, ventas: ventas.length, notas: notas.trim() || null, quedo_debiendo: r.debe, cobrado_deudas: r.abonos, creado_en: new Date().toISOString() };
       await rest("cierres?on_conflict=fecha", { method: "POST", prefer: "resolution=merge-duplicates,return=minimal", body: JSON.stringify(row) });
       setGuardado(row); toast("Cierre guardado ✓");
-    } catch (e) { toast("No se pudo guardar el cierre: " + e.message, true); }
+    } catch (e) { toast(e.message === "Sin internet" ? "Sin internet: el cierre se guarda cuando vuelva la conexión." : "No se pudo guardar el cierre: " + e.message, true); }
   };
   return (
     <section className="cols2">

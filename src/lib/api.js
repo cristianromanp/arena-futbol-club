@@ -92,16 +92,47 @@ async function tokenVigente() {
   if (!refrescando) {
     refrescando = pedirToken({ refresh_token: sesion.refresh }, "refresh_token")
       .then((data) => { sesion = { ...aSesion(data, sesion.perfil) }; guardarSesion(sesion); return sesion.token; })
-      .catch(() => { salir(); window.dispatchEvent(new Event("arena-sesion-vencida")); return null; })
+      .catch((e) => {
+        // Sin internet: no se cierra la sesión, solo se espera a que vuelva
+        if (e instanceof TypeError || (typeof navigator !== "undefined" && navigator.onLine === false)) throw new SinInternet("Sin internet");
+        salir(); window.dispatchEvent(new Event("arena-sesion-vencida")); return null;
+      })
       .finally(() => { refrescando = null; });
   }
   return refrescando;
 }
 
+// ---------- Sin internet ----------
+// Un error de red (no hay internet) se distingue de un error que responde el servidor.
+export class SinInternet extends Error {}
+export const esErrorDeRed = (e) => e instanceof SinInternet || e instanceof TypeError || (typeof navigator !== "undefined" && navigator.onLine === false);
+// Lo último que se leyó de cada consulta queda guardado en la tablet, para poder seguir trabajando sin internet.
+const GUARDAR = /^(productos|canchas|tarifas|ventas|reservas|reserva_excepciones|codigos_barra|deudas)\b/;
+const guardarCopia = (path, data) => { if (!GUARDAR.test(path)) return; try { localStorage.setItem("arena-copia:" + path, JSON.stringify(data)); } catch { /* sin espacio */ } };
+const leerCopia = (path) => { try { const t = localStorage.getItem("arena-copia:" + path); return t == null ? undefined : JSON.parse(t); } catch { return undefined; } };
+
 // ---------- REST ----------
 export async function rest(path, options = {}) {
-  const token = await tokenVigente();
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+  const lectura = !options.method || options.method === "GET";
+  try {
+    const data = await restEnLinea(path, options);
+    if (lectura) guardarCopia(path, data);
+    return data;
+  } catch (e) {
+    if (lectura && esErrorDeRed(e)) {
+      const copia = leerCopia(path);
+      if (copia !== undefined) return copia;
+    }
+    throw e;
+  }
+}
+
+async function restEnLinea(path, options = {}) {
+  let token;
+  try { token = await tokenVigente(); } catch (e) { if (esErrorDeRed(e)) throw new SinInternet("Sin internet"); throw e; }
+  let res;
+  try {
+    res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
     ...options,
     headers: {
       apikey: SUPABASE_ANON_KEY,
@@ -111,6 +142,7 @@ export async function rest(path, options = {}) {
       ...(options.headers || {}),
     },
   });
+  } catch { throw new SinInternet("Sin internet"); }
   if (!res.ok) {
     const txt = await res.text();
     let msg = txt;
