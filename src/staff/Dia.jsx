@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from "react";
-import { rest, reservasDelDia, precioCancha, fmtMoney, horaBonita, hoyYMD, ymd, fechaLocal, telReserva, telBonito } from "../lib/api.js";
+import React, { useState, useMemo, useEffect } from "react";
+import { rest, rpc, reservasDelDia, precioCancha, fmtMoney, horaBonita, hoyYMD, ymd, fechaLocal, telReserva, telBonito } from "../lib/api.js";
 import { Modal, Confirmar, Chip, HORAS, TIPOS, DEP_FIJA, DEP_DIARIA, useCada } from "./comun.jsx";
 
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
@@ -85,6 +85,33 @@ export function Dia({ canchas, tarifas, perfil, cobradas, onCobrar, onNueva, toa
   );
 }
 
+// Fichas para la hora gratis de un cliente
+function Fichas({ clienteId, perfil, toast }) {
+  const [f, setF] = useState(null);
+  const [editar, setEditar] = useState(false);
+  const [n, setN] = useState("");
+  const cargar = async () => { try { const r = await rpc("fichas_cliente", { p_cliente: clienteId }); setF(r?.[0] || null); } catch { setF(null); } };
+  useEffect(() => { cargar(); }, [clienteId]);
+  if (!f) return null;
+  const puede = perfil.rol !== "vendedor";
+  return (
+    <div className="fichas">
+      <span>🎟️ Fichas: <b>{f.fichas} de {f.necesarias}</b>{f.gratis_disponible ? " · ¡La siguiente es gratis!" : !f.al_dia ? " · tiene deuda pendiente" : ""}</span>
+      {puede && !editar && <button className="link" style={{ color: "var(--blue)" }} onClick={() => { setN(String(f.fichas)); setEditar(true); }}>Corregir fichas</button>}
+      {editar && (
+        <span className="row">
+          <input className="in" style={{ width: 90 }} inputMode="numeric" value={n} onChange={(e) => setN(e.target.value.replace(/\D/g, ""))} autoFocus />
+          <button className="btn" onClick={async () => {
+            try { await rpc("fijar_fichas", { p_cliente: clienteId, p_fichas: parseInt(n || "0", 10) }); toast("Fichas actualizadas ✓"); setEditar(false); cargar(); }
+            catch (e) { toast(e.message, true); }
+          }}>Guardar</button>
+          <button className="link" style={{ color: "var(--mut)" }} onClick={() => setEditar(false)}>Cancelar</button>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, onCobrar, onClose, onCambio }) {
   const [conf, setConf] = useState(null);
   const v = valorReserva(r, tarifas);
@@ -117,6 +144,7 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
           : r.es_fija ? "Sin depósito" : "Paga en la cancha"}</b></li>
       </ul>
       {r.notas && <p className="muted">{r.notas}</p>}
+      {r.cliente_id && <Fichas clienteId={r.cliente_id} perfil={perfil} toast={toast} />}
 
       {!pagada && perfil.rol !== "vendedor" && <button className="btn ok big full" style={{ marginTop: 14 }} onClick={onCobrar}>Cobrar {fmtMoney(v.cobrar)}</button>}
 
@@ -205,6 +233,13 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
   const [repite, setRepite] = useState(false);
   const [depPagado, setDepPagado] = useState(false);
   const [confianza, setConfianza] = useState(false);
+  const [fichas, setFichas] = useState(null);
+  const [usarGratis, setUsarGratis] = useState(false);
+  useEffect(() => {
+    setFichas(null); setUsarGratis(false);
+    if (!cliente?.id) return;
+    rpc("fichas_cliente", { p_cliente: cliente.id }).then((r) => { setFichas(r?.[0] || null); setUsarGratis(!!r?.[0]?.gratis_disponible); }).catch(() => {});
+  }, [cliente?.id]);
   const [cumple, setCumple] = useState(false);
   const [descuento, setDescuento] = useState(0);
   const [notas, setNotas] = useState("");
@@ -251,8 +286,9 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
         tipo, es_fija: repite, estado: "confirmada", origen: "caja",
         monto_deposito: monto, deposito_pagado: monto > 0 && depPagado,
         descuento_porcentaje: pct, motivo_descuento: cumple ? "cumpleaños" : pct > 0 ? `especial (${perfil.nombre})` : null,
+        es_gratis: usarGratis && !repite,
         notas: notas.trim() || null }) });
-      toast("Reserva guardada ✓");
+      toast(usarGratis && !repite ? "Reserva guardada ✓ (hora gratis)" : "Reserva guardada ✓");
       onListo(fecha);
     } catch (e) {
       toast(e.message.includes("clientes_cedula_key") ? "Ya existe un cliente con esa cédula: búsquelo arriba." : "No se pudo guardar: " + e.message, true);
@@ -324,6 +360,10 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       ) : tipo === "diaria" ? (
         <label className="check"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Dejó un abono de {fmtMoney(DEP_DIARIA)} (opcional)</label>
       ) : null}
+      {fichas && <p className="muted" style={{ margin: "8px 0 0" }}>🎟️ {cliente.nombre} lleva {fichas.fichas} de {fichas.necesarias} fichas{!fichas.al_dia ? " · tiene deuda pendiente, no puede usar la gratis" : ""}.</p>}
+      {fichas?.gratis_disponible && !repite && (
+        <label className="check warn"><input type="checkbox" checked={usarGratis} onChange={(e) => setUsarGratis(e.target.checked)} /> Esta hora le sale gratis (completó sus fichas)</label>
+      )}
       <label className="check"><input type="checkbox" checked={cumple} onChange={(e) => setCumple(e.target.checked)} /> Cumpleaños: 10% de descuento</label>
       {esAdmin && !cumple && (
         <><label className="lb">Descuento especial (%)</label>

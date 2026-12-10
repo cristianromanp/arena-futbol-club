@@ -27,7 +27,7 @@ async function sb(path, options = {}) {
 
 const HORAS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 const DIAS_VISIBLES = 14;
-const JUEGOS_PARA_GRATIS = 10;
+
 const LLAVE_BOLD = "@bold3164698391";
 const TITULAR_BOLD = "Cristian Roman";
 const ABONO_MINIMO = 10000; // el abono más pequeño que se acepta; el cliente puede abonar más
@@ -139,7 +139,7 @@ export default function BookingApp() {
     return fecha.getMonth() + 1 === mm && fecha.getDate() === dd;
   })();
   const valorFinal = esCumple ? Math.round(valor * 0.9) : valor;
-  const seraGratis = clienteConocido?.juegos === JUEGOS_PARA_GRATIS - 1;
+  const seraGratis = !!clienteConocido?.gratis;
   const f0 = fecha.toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
   const fechaTexto = f0.charAt(0).toUpperCase() + f0.slice(1);
 
@@ -148,7 +148,7 @@ export default function BookingApp() {
     if (c.length < 5) { setClienteConocido(null); return; }
     try {
       const r = await sb("rpc/buscar_cliente_por_cedula", { method: "POST", body: JSON.stringify({ p_cedula: c }) });
-      setClienteConocido(r?.length ? { id: r[0].id, juegos: r[0].juegos_pagados % JUEGOS_PARA_GRATIS, tieneCumple: r[0].tiene_fecha_nacimiento } : { nuevo: true });
+      setClienteConocido(r?.length ? { id: r[0].id, fichas: r[0].fichas, necesarias: r[0].necesarias, gratis: r[0].gratis_disponible, alDia: r[0].al_dia, tieneCumple: r[0].tiene_fecha_nacimiento } : { nuevo: true });
     } catch { setClienteConocido(null); }
   };
 
@@ -279,7 +279,9 @@ export default function BookingApp() {
             <label className="pub-lb" htmlFor="ced">Cédula</label>
             <input id="ced" className="pub-in" inputMode="numeric" value={cedula} onChange={(e) => { setCedula(e.target.value); setClienteConocido(null); }} onBlur={buscarCliente} />
             {clienteConocido?.id && (
-              <p className="pub-ok">¡Hola de nuevo! {seraGratis ? "Esta hora te sale gratis por tus 10 juegos 🎉" : `Llevas ${clienteConocido.juegos} de ${JUEGOS_PARA_GRATIS} juegos para tu hora gratis.`}</p>
+              <p className="pub-ok">¡Hola de nuevo! {seraGratis ? `Completaste tus ${clienteConocido.necesarias} fichas: esta hora te sale gratis 🎉`
+                : clienteConocido.fichas >= clienteConocido.necesarias ? "Ya completaste tus fichas. Para usar tu hora gratis, ponte al día en la cancha."
+                : `Llevas ${clienteConocido.fichas} de ${clienteConocido.necesarias} fichas. La siguiente después de completarlas es gratis.`}</p>
             )}
             {!clienteConocido?.id && (
               <>
