@@ -27,6 +27,7 @@ export function Informe() {
     const porCancha = {}, porHora = {}, porProducto = {}, porDia = {}, porTipo = {};
     for (const v of ventas) {
       if (v.metodo === "cortesia") continue; // las cortesías van en su propia tabla
+      if (v.deuda_id) continue; // pagos de deudas viejas: no son venta nueva
       porDia[v.fecha] = (porDia[v.fecha] || 0) + v.total;
       for (const i of v.items || []) {
         const sub = (i.precio || 0) * (i.cantidad || 0);
@@ -57,16 +58,16 @@ export function Informe() {
     const filas = [
       [`Informe Arena Fútbol Club ${mes}`], [],
       ["Resumen"], ["Total vendido", d.r.total], ["Canchas", d.r.canchas], ["Cafetería", d.r.cafeteria], ["Ganancia cafetería (productos con costo)", d.r.ganancia],
-      ["Efectivo", d.r.efectivo], ["Bold / QR", d.r.bold], ["Horas gratis por bono", d.r.bonos], ["Cortesías (valor a precio de venta)", d.r.cortesias], ["Costo de las cortesías", d.r.costoCortesias], ["Diferencia acumulada en cierres", difCierres], [],
+      ["Efectivo", d.r.efectivo], ["Bold / QR", d.r.bold], ["Quedaron debiendo en el mes", d.r.debe], ["Cobrado de deudas", d.r.abonos], ["Horas gratis por bono", d.r.bonos], ["Cortesías (valor a precio de venta)", d.r.cortesias], ["Costo de las cortesías", d.r.costoCortesias], ["Diferencia acumulada en cierres", difCierres], [],
       ["Canchas", "Horas", "Valor", "Horas gratis"], ...d.porCancha.map(([k, x]) => [k, x.horas, x.valor, x.gratis]), [],
       ["Hora", "Horas vendidas", "Valor"], ...d.porHora.map(([k, x]) => [k, x.horas, x.valor]), [],
       ["Tipo de reserva", "Horas", "Valor"], ...d.porTipo.map(([k, x]) => [k, x.horas, x.valor]), [],
       ["Producto", "Unidades", "Valor", "Ganancia"], ...d.porProducto.map(([k, x]) => [k, x.unidades, x.valor, x.sinCosto ? "sin costo" : x.ganancia]), [],
       ["Día", "Vendido"], ...d.porDia.map(([k, v]) => [k, v]), [],
       ["Cortesías: fecha", "qué", "valor", "autorizó", "motivo"], ...cortesias.map((v) => [v.fecha, detalle(v), v.total, v.autorizado_nombre, v.motivo]), [],
-      ["Cierre", "Quién", "Base", "Efectivo ventas", "Bold", "Contado", "Diferencia"], ...cierres.map((c) => [c.fecha, c.quien, c.base, c.efectivo_ventas, c.bold_ventas, c.contado, c.diferencia]), [],
-      ["Ventas: fecha", "hora", "método", "total", "efectivo", "bold", "detalle"],
-      ...ventas.map((v) => [v.fecha, new Date(v.creado_en).toLocaleTimeString("es-CO"), v.metodo, v.total, v.efectivo, v.bold, (v.items || []).map((i) => `${i.cantidad}x ${i.nombre}`).join(" | ")]),
+      ["Cierre", "Quién", "Base", "Efectivo ventas", "Bold", "Contado", "Diferencia", "Quedaron debiendo", "Anotaciones"], ...cierres.map((c) => [c.fecha, c.quien, c.base, c.efectivo_ventas, c.bold_ventas, c.contado, c.diferencia, c.quedo_debiendo, c.notas]), [],
+      ["Ventas: fecha", "hora", "método", "total", "efectivo", "bold", "quedó debiendo", "cliente", "detalle", "anotación"],
+      ...ventas.map((v) => [v.fecha, new Date(v.creado_en).toLocaleTimeString("es-CO"), v.metodo, v.total, v.efectivo, v.bold, v.debe || 0, v.cliente_nombre, (v.items || []).map((i) => `${i.cantidad}x ${i.nombre}`).join(" | "), v.nota]),
     ];
     const csv = "﻿" + filas.map((f) => f.map((x) => (typeof x === "number" ? x : s(x))).join(";")).join("\r\n");
     const a = document.createElement("a");
@@ -90,6 +91,8 @@ export function Informe() {
         <div className="kpi"><small>Ganancia cafetería{d.r.sinCosto ? " *" : ""}</small><b>{fmtMoney(d.r.ganancia)}</b></div>
         <div className="kpi"><small>Horas gratis por bono</small><b>{d.r.bonos}</b></div>
         <div className="kpi"><small>Cortesías ({d.r.nCortesias})</small><b style={{ color: "var(--pur)" }}>{fmtMoney(d.r.cortesias)}</b></div>
+        {d.r.debe > 0 && <div className="kpi"><small>Quedaron debiendo ({d.r.nDebe})</small><b style={{ color: "var(--bad)" }}>{fmtMoney(d.r.debe)}</b></div>}
+        {d.r.abonos > 0 && <div className="kpi"><small>Cobrado de deudas</small><b>{fmtMoney(d.r.abonos)}</b></div>}
         <div className="kpi"><small>Diferencia en cierres</small><b style={{ color: difCierres < 0 ? "var(--bad)" : undefined }}>{fmtMoney(difCierres)}</b></div>
       </div>
       <div className="cols2">

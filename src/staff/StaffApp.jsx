@@ -7,6 +7,7 @@ import { Vender, Pedido, Inventario, VentasDia, Cierre, lineaCancha } from "./Ca
 import { Informe } from "./Informe.jsx";
 import { Equipo } from "./Equipo.jsx";
 import { PorConfirmar } from "./PorConfirmar.jsx";
+import { PorCobrar } from "./PorCobrar.jsx";
 
 function Login({ onEntrar }) {
   const [usuario, setUsuario] = useState("");
@@ -122,7 +123,7 @@ function Panel({ perfil, onSalir }) {
 
   const tabs = [
     ["dia", "Canchas"], ["pendientes", "Por confirmar"], ...(caja ? [["vender", "Vender"]] : []), ["nueva", "Nueva reserva"],
-    ...(caja ? [["pedido", "Recibir pedido"], ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"]] : []),
+    ...(caja ? [["cobrar", "Por cobrar"], ["pedido", "Recibir pedido"], ["inventario", "Inventario"], ["ventas", "Ventas de hoy"], ["cierre", "Cerrar caja"]] : []),
     ...(admin ? [["informe", "Informe"], ["equipo", "Equipo"]] : []),
   ];
 
@@ -151,6 +152,7 @@ function Panel({ perfil, onSalir }) {
           onVendido={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "nueva" && <NuevaReserva key={JSON.stringify(previo)} canchas={canchas} tarifas={tarifas} perfil={perfil} previo={previo} toast={toast}
           onListo={() => setTab("dia")} />}
+        {tab === "cobrar" && caja && <PorCobrar perfil={perfil} toast={toast} onCobrado={cargarVentas} />}
         {tab === "pedido" && caja && <Pedido productos={productos} toast={toast} onGuardado={cargarProductos} />}
         {tab === "inventario" && caja && <Inventario productos={productos} perfil={perfil} toast={toast} onCambio={cargarProductos} />}
         {tab === "ventas" && caja && <VentasDia ventas={ventas} toast={toast} perfil={perfil} onAnulada={() => { cargarVentas(); cargarProductos(); }} />}

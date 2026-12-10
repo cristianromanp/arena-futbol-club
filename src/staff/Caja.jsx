@@ -129,11 +129,18 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
     if (cat === "Canchas") setCat("Todo");
   }, toast, { activo: !pago, onCreado: onVendido });
 
-  const registrar = async (metodo, recibido, bold) => {
+  const registrar = async (metodo, recibido, bold, nota) => {
     const efectivo = total - bold;
     const items = carrito.map(({ key, ex, ...it }) => it);
-    await rpc("registrar_venta", { p: { metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items } });
+    await rpc("registrar_venta", { p: { metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items, nota } });
     setCarrito([]); setPago(null); toast("Venta guardada ✓"); onVendido();
+  };
+  const registrarDebe = async ({ cliente, pagoAhora, metodo, nota, cliente_id }) => {
+    const items = carrito.map(({ key, ex, ...it }) => it);
+    const met = pagoAhora === 0 ? "debe" : metodo;
+    const bold = met === "bold" ? pagoAhora : 0, efectivo = met === "efectivo" ? pagoAhora : 0;
+    await rpc("registrar_venta", { p: { metodo: met, total, efectivo, bold, recibido: efectivo, vueltas: 0, items, nota, debe: total - pagoAhora, cliente, cliente_id } });
+    setCarrito([]); setPago(null); toast(`Guardado ✓ ${cliente} queda debiendo ${fmtMoney(total - pagoAhora)}`); onVendido();
   };
 
   return (
@@ -188,12 +195,14 @@ export function Vender({ productos, tarifas, cobradas, carrito, setCarrito, onVe
             <button className="btn dark wide" disabled={!carrito.length} onClick={() => setPago("dividido")}>Dividido: efectivo + Bold</button>
           </div>
         )}
-        {carrito.length > 0 && total > 0 && (
-          <button className="btn full" style={{ marginTop: 10, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>
-        )}
+        {carrito.length > 0 && total > 0 && (<>
+          <button className="btn full" style={{ marginTop: 10, color: "var(--bad)" }} onClick={() => setPago("debe")}>No pagó o pagó una parte</button>
+          <button className="btn full" style={{ marginTop: 8, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>
+        </>)}
         {carrito.length > 0 && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
       </aside>
-      {pago && pago !== "cortesia" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
+      {pago === "debe" && <Debe total={total} carrito={carrito} toast={toast} onClose={() => setPago(null)} onConfirmar={registrarDebe} />}
+      {pago && pago !== "cortesia" && pago !== "debe" && <Pago modo={pago} total={total} onClose={() => setPago(null)} onConfirmar={registrar} toast={toast} />}
       {pago === "cortesia" && <Cortesia carrito={carrito} total={total} perfil={perfil} toast={toast} onClose={() => setPago(null)}
         onListo={() => { setCarrito([]); setPago(null); onVendido(); }} />}
       {modalCodigo}
@@ -206,12 +215,20 @@ export function lineaCancha(r, fecha, tarifas) {
   const ex = [r.es_gratis && "Gratis por bono", v.descuento > 0 && `Descuento ${r.descuento_porcentaje}%`, v.deposito > 0 && `Menos depósito ${fmtMoney(v.deposito)}`].filter(Boolean).join(" · ");
   return {
     key: "r" + r.id + fecha, tipo: "cancha", reserva_id: r.id, fecha_juego: fecha, cancha: r.canchas?.nombre, hora: String(r.hora).slice(0, 5),
-    reserva_tipo: r.tipo, cliente: r.clientes?.nombre, nombre: `${r.canchas?.nombre} · ${horaBonita(r.hora)} · ${r.clientes?.nombre || ""}`,
+    reserva_tipo: r.tipo, cliente: r.clientes?.nombre, cliente_id: r.cliente_id, nombre: `${r.canchas?.nombre} · ${horaBonita(r.hora)} · ${r.clientes?.nombre || ""}`,
     precio: v.cobrar, cantidad: 1, tarifa: v.tarifa, descuento: v.descuento, deposito_descontado: v.deposito, bono: !!r.es_gratis, ex,
   };
 }
 
+function Nota({ value, onChange }) {
+  return <>
+    <label className="lb">Anotación (opcional)</label>
+    <input className="in" placeholder="Algo que decir del cliente o de lo que pasó…" value={value} onChange={(e) => onChange(e.target.value)} />
+  </>;
+}
+
 function Pago({ modo, total, onClose, onConfirmar, toast }) {
+  const [nota, setNota] = useState("");
   const [recibido, setRecibido] = useState(0);
   const [okEf, setOkEf] = useState(false);
   const [bold, setBold] = useState(0);
@@ -219,7 +236,7 @@ function Pago({ modo, total, onClose, onConfirmar, toast }) {
   const [ocupado, setOcupado] = useState(false);
   const confirmar = async (metodo, rec, bo) => {
     setOcupado(true);
-    try { await onConfirmar(metodo, rec, bo); } catch (e) { toast("No se pudo guardar. Intente otra vez. " + e.message, true); setOcupado(false); }
+    try { await onConfirmar(metodo, rec, bo, nota); } catch (e) { toast("No se pudo guardar. Intente otra vez. " + e.message, true); setOcupado(false); }
   };
   return (
     <Modal onClose={onClose}>
@@ -227,13 +244,15 @@ function Pago({ modo, total, onClose, onConfirmar, toast }) {
         <h3>Pago en efectivo</h3><div className="muted">Total a cobrar</div><div className="amt">{fmtMoney(total)}</div>
         <div className="muted">¿Con cuánto paga?</div>
         <Billetes debe={total} onCambio={(r, ok) => { setRecibido(r); setOkEf(ok); }} />
-        <div className="two"><button className="btn" onClick={onClose}>Volver</button>
+        <Nota value={nota} onChange={setNota} />
+        <div className="two" style={{ marginTop: 12 }}><button className="btn" onClick={onClose}>Volver</button>
           <button className="btn ok big" disabled={!okEf || ocupado} onClick={() => confirmar("efectivo", recibido, 0)}>Confirmar venta</button></div>
       </>)}
       {modo === "bold" && (<>
         <h3>Pago con Bold / QR</h3><div className="muted">Total a cobrar</div><div className="amt">{fmtMoney(total)}</div>
         <p>Confirme en el celular o el datáfono que <b>el pago ya llegó</b> antes de entregar.</p>
-        <div className="two"><button className="btn" onClick={onClose}>Volver</button>
+        <Nota value={nota} onChange={setNota} />
+        <div className="two" style={{ marginTop: 12 }}><button className="btn" onClick={onClose}>Volver</button>
           <button className="btn pri big" disabled={ocupado} onClick={() => confirmar("bold", total, total)}>Sí, ya llegó</button></div>
       </>)}
       {modo === "dividido" && (<>
@@ -244,9 +263,53 @@ function Pago({ modo, total, onClose, onConfirmar, toast }) {
         <div className="muted" style={{ marginTop: 12 }}>¿Con cuánto paga el efectivo?</div>
         <Billetes debe={total - bold} onCambio={(r, ok) => { setRecibido(r); setOkEf(ok); }} />
         <label className="check warn"><input type="checkbox" checked={llego} onChange={(e) => setLlego(e.target.checked)} /> Ya revisé que llegó el pago de Bold</label>
+        <Nota value={nota} onChange={setNota} />
         <div className="two" style={{ marginTop: 12 }}><button className="btn" onClick={onClose}>Volver</button>
           <button className="btn dark big" disabled={!(bold > 0 && bold < total && okEf && llego) || ocupado} onClick={() => confirmar("dividido", recibido, bold)}>Confirmar venta</button></div>
       </>)}
+    </Modal>
+  );
+}
+
+
+// ---------- No pagó / pagó una parte: queda en cuentas por cobrar ----------
+function Debe({ total, carrito, onClose, onConfirmar, toast }) {
+  const canchas = carrito.filter((l) => l.tipo === "cancha" && l.cliente);
+  const [cliente, setCliente] = useState(canchas[0]?.cliente || "");
+  const [pagoAhora, setPagoAhora] = useState(0);
+  const [metodo, setMetodo] = useState("efectivo");
+  const [nota, setNota] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const debe = total - pagoAhora;
+  const listo = cliente.trim().length >= 2 && debe > 0 && pagoAhora >= 0;
+  return (
+    <Modal onClose={onClose}>
+      <h3>No pagó o pagó una parte</h3>
+      <p className="muted" style={{ marginTop: 0 }}>Lo que falte queda en <b>Por cobrar</b> con el nombre del cliente.</p>
+      <div className="muted">Total del pedido</div><div className="amt">{fmtMoney(total)}</div>
+      <label className="lb">¿Quién queda debiendo?</label>
+      <input className="in" value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder="Nombre del cliente o del equipo" />
+      {canchas.length > 1 && <div className="pills" style={{ marginTop: 6 }}>{canchas.map((l) => <button key={l.key} className="pill" aria-pressed={cliente === l.cliente} onClick={() => setCliente(l.cliente)}>{l.cliente}</button>)}</div>}
+      <label className="lb">¿Cuánto pagó ahora?</label>
+      <Plata value={pagoAhora} onChange={(v) => setPagoAhora(Math.min(v, total))} />
+      <div className="pills" style={{ marginTop: 8 }}>
+        <button className="pill" aria-pressed={pagoAhora === 0} onClick={() => setPagoAhora(0)}>No pagó nada</button>
+        {pagoAhora > 0 && <>
+          <button className="pill" aria-pressed={metodo === "efectivo"} onClick={() => setMetodo("efectivo")}>En efectivo</button>
+          <button className="pill" aria-pressed={metodo === "bold"} onClick={() => setMetodo("bold")}>Por Bold / QR</button>
+        </>}
+      </div>
+      <div className="change bad" style={{ marginTop: 12 }}>Queda debiendo<strong>{fmtMoney(Math.max(debe, 0))}</strong></div>
+      <label className="lb">Anotación: ¿qué pasó? ¿dejó algo en prenda?</label>
+      <textarea className="in" rows={3} value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Ej.: dejó la cédula / se descuadraron entre ellos / paga el sábado" />
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn dark big" disabled={!listo || ocupado} onClick={async () => {
+          setOcupado(true);
+          try { await onConfirmar({ cliente: cliente.trim(), pagoAhora, metodo, nota, cliente_id: canchas.find((l) => l.cliente === cliente)?.cliente_id }); }
+          catch (e) { toast("No se pudo guardar. " + e.message, true); setOcupado(false); }
+        }}>{ocupado ? "Guardando…" : "Guardar"}</button>
+      </div>
     </Modal>
   );
 }
@@ -654,7 +717,7 @@ function EditarProducto({ p, perfil, productos, onClose, onListo, toast }) {
 
 // ---------- Cuentas de un grupo de ventas ----------
 export function resumen(ventas) {
-  const r = { total: 0, efectivo: 0, bold: 0, canchas: 0, cafeteria: 0, ganancia: 0, sinCosto: false, bonos: 0, cortesias: 0, costoCortesias: 0, nCortesias: 0 };
+  const r = { total: 0, efectivo: 0, bold: 0, canchas: 0, cafeteria: 0, ganancia: 0, sinCosto: false, bonos: 0, cortesias: 0, costoCortesias: 0, nCortesias: 0, debe: 0, nDebe: 0, abonos: 0 };
   for (const v of ventas) {
     if (v.metodo === "cortesia") {
       // Regalos: no son ingreso; se cuentan aparte (valor a precio de venta y lo que costaron)
@@ -662,7 +725,10 @@ export function resumen(ventas) {
       for (const i of v.items || []) if (i.tipo !== "cancha" && i.costo != null) r.costoCortesias += i.costo * i.cantidad;
       continue;
     }
-    r.total += v.total; r.efectivo += v.efectivo; r.bold += v.bold;
+    r.efectivo += v.efectivo; r.bold += v.bold;
+    if (v.deuda_id) { r.abonos += v.total; continue; } // pago de una deuda vieja: entra plata pero no es venta nueva
+    r.total += v.total;
+    if (v.debe > 0) { r.debe += v.debe; r.nDebe++; }
     for (const i of v.items || []) {
       const sub = (i.precio || 0) * (i.cantidad || 0);
       if (i.tipo === "cancha") { r.canchas += sub; if (i.bono) r.bonos++; }
@@ -671,7 +737,7 @@ export function resumen(ventas) {
   }
   return r;
 }
-const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro (bono)", "bad"], cortesia: ["Cortesía", "especial"] };
+const METODO = { efectivo: ["Efectivo", "fija"], bold: ["Bold / QR", "diaria"], dividido: ["Dividido", "blue"], gratis: ["Sin cobro (bono)", "bad"], cortesia: ["Cortesía", "especial"], debe: ["No pagó", "bad"] };
 
 export function VentasDia({ ventas, onAnulada, toast, perfil }) {
   const [conf, setConf] = useState(null);
@@ -686,6 +752,8 @@ export function VentasDia({ ventas, onAnulada, toast, perfil }) {
         <div className="kpi"><small>Bold / QR</small><b>{fmtMoney(r.bold)}</b></div>
         <div className="kpi"><small>Ganancia cafetería{r.sinCosto ? " *" : ""}</small><b>{fmtMoney(r.ganancia)}</b></div>
         {r.nCortesias > 0 && <div className="kpi"><small>Cortesías ({r.nCortesias})</small><b style={{ color: "var(--pur)" }}>{fmtMoney(r.cortesias)}</b></div>}
+        {r.nDebe > 0 && <div className="kpi"><small>Quedaron debiendo ({r.nDebe})</small><b style={{ color: "var(--bad)" }}>{fmtMoney(r.debe)}</b></div>}
+        {r.abonos > 0 && <div className="kpi"><small>Cobrado de deudas</small><b>{fmtMoney(r.abonos)}</b></div>}
       </div>
       {r.sinCosto && <p className="muted">* Algunos productos todavía no tienen costo, así que no cuentan en la ganancia.</p>}
       <div className="list">
@@ -694,7 +762,9 @@ export function VentasDia({ ventas, onAnulada, toast, perfil }) {
             <span className="t">{new Date(v.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</span>
             <div>{(v.items || []).map((i) => (i.tipo === "cancha" ? i.nombre : `${i.cantidad} × ${i.nombre}`)).join(", ")}<br />
               <span className={"chip " + METODO[v.metodo][1]}>{METODO[v.metodo][0]}{v.metodo === "dividido" ? `: ${fmtMoney(v.efectivo)} efectivo + ${fmtMoney(v.bold)} Bold` : ""}{v.metodo === "cortesia" ? ` · autorizó ${v.autorizado_nombre}` : ""}</span>
-              {v.motivo && <div className="muted">Motivo: {v.motivo}</div>}</div>
+              {v.debe > 0 && <span className="chip bad" style={{ marginLeft: 6 }}>{v.cliente_nombre} quedó debiendo {fmtMoney(v.debe)}</span>}
+              {v.motivo && <div className="muted">Motivo: {v.motivo}</div>}
+              {v.nota && <div className="muted">📝 {v.nota}</div>}</div>
             <div className="r">{fmtMoney(v.total)}{perfil?.rol === "admin" && <><br /><button className="link" onClick={() => setConf(v)}>Anular</button></>}</div>
           </div>
         )) : <p className="empty">Todavía no hay ventas hoy.</p>}
@@ -711,14 +781,15 @@ export function Cierre({ ventas, perfil, toast }) {
   const [contado, setContado] = useState(0);
   const [hayConteo, setHayConteo] = useState(false);
   const [guardado, setGuardado] = useState(null);
+  const [notas, setNotas] = useState("");
   const hoy = hoyYMD();
-  useCada(async () => { try { const c = await rest(`cierres?fecha=eq.${hoy}`); setGuardado(c?.[0] || null); } catch { /* reintenta */ } }, 60000, [hoy]);
+  useCada(async () => { try { const c = await rest(`cierres?fecha=eq.${hoy}`); setGuardado(c?.[0] || null); if (c?.[0]?.notas) setNotas((n) => n || c[0].notas); } catch { /* reintenta */ } }, 60000, [hoy]);
   const r = resumen(ventas);
   const esperado = base + r.efectivo, dif = contado - esperado;
   const guardar = async () => {
     if (!hayConteo) return toast("Escriba el efectivo que contó", true);
     try {
-      const row = { fecha: hoy, quien: perfil.nombre, base, efectivo_ventas: r.efectivo, bold_ventas: r.bold, canchas: r.canchas, cafeteria: r.cafeteria, total: r.total, contado, esperado, diferencia: dif, ventas: ventas.length, creado_en: new Date().toISOString() };
+      const row = { fecha: hoy, quien: perfil.nombre, base, efectivo_ventas: r.efectivo, bold_ventas: r.bold, canchas: r.canchas, cafeteria: r.cafeteria, total: r.total, contado, esperado, diferencia: dif, ventas: ventas.length, notas: notas.trim() || null, quedo_debiendo: r.debe, cobrado_deudas: r.abonos, creado_en: new Date().toISOString() };
       await rest("cierres?on_conflict=fecha", { method: "POST", prefer: "resolution=merge-duplicates,return=minimal", body: JSON.stringify(row) });
       setGuardado(row); toast("Cierre guardado ✓");
     } catch (e) { toast("No se pudo guardar el cierre: " + e.message, true); }
@@ -733,6 +804,8 @@ export function Cierre({ ventas, perfil, toast }) {
         <label className="lb">Efectivo que contó al cerrar</label>
         <Plata value={contado} onChange={(v) => { setContado(v); setHayConteo(true); }} />
         {hayConteo && <div className={"change " + (dif === 0 ? "ok" : "bad")}>{dif === 0 ? "La caja cuadra" : dif < 0 ? "Falta dinero" : "Sobra dinero"}<strong>{dif === 0 ? "✓" : fmtMoney(Math.abs(dif))}</strong></div>}
+        <label className="lb">Anotaciones del día</label>
+        <textarea className="in" rows={4} value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Lo que pasó hoy: un cliente que no pagó, una pelea, algo dañado, por qué falta o sobra plata…" />
         <button className="btn dark big full" style={{ marginTop: 14 }} onClick={guardar}>Guardar cierre</button>
         {guardado && <p className="muted">Cierre guardado por {guardado.quien || "—"}. Diferencia: {fmtMoney(guardado.diferencia)}. Puede guardarlo otra vez si corrige algo.</p>}
       </div>
@@ -740,12 +813,14 @@ export function Cierre({ ventas, perfil, toast }) {
         <h2>Cuentas del día</h2>
         <ul className="calc">
           <li><span>Base de caja</span><b>{fmtMoney(base)}</b></li>
-          <li><span>Ventas en efectivo</span><b>{fmtMoney(r.efectivo)}</b></li>
+          <li><span>Efectivo recibido{r.abonos > 0 ? " (incluye pagos de deudas)" : ""}</span><b>{fmtMoney(r.efectivo)}</b></li>
           <li><span><b>Debe haber en caja</b></span><b>{fmtMoney(esperado)}</b></li>
           <li><span>Ventas por Bold / QR</span><b>{fmtMoney(r.bold)}</b></li>
           <li><span>Canchas</span><b>{fmtMoney(r.canchas)}</b></li>
           <li><span>Cafetería</span><b>{fmtMoney(r.cafeteria)}</b></li>
           <li><span>Total vendido</span><b>{fmtMoney(r.total)}</b></li>
+          {r.debe > 0 && <li><span>Quedaron debiendo hoy ({r.nDebe})</span><b style={{ color: "var(--bad)" }}>{fmtMoney(r.debe)}</b></li>}
+          {r.abonos > 0 && <li><span>Cobrado de deudas</span><b>{fmtMoney(r.abonos)}</b></li>}
         </ul>
         <p className="muted">Revise que el total de Bold coincida con lo que muestra la app de Bold.</p>
       </div>
