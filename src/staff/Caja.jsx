@@ -169,6 +169,23 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     } catch (e) { toast(esErrorDeRed(e) ? "Sin internet no se pueden guardar cuentas abiertas. Anote a mano y páselo cuando vuelva." : "No se pudo guardar la cuenta: " + e.message, true); }
   };
   const [abonar, setAbonar] = useState(false);
+  // Fichas de los clientes de las canchas que están en el pedido (para "Usar hora gratis")
+  const [fichasDe, setFichasDe] = useState({});
+  const idsClientes = [...new Set(carrito.filter((l) => l.tipo === "cancha" && l.cliente_id && !l.extra).map((l) => l.cliente_id))].join(",");
+  React.useEffect(() => {
+    idsClientes.split(",").filter(Boolean).filter((id) => !(id in fichasDe)).forEach((id) =>
+      rpc("fichas_cliente", { p_cliente: id }).then((r) => setFichasDe((m) => ({ ...m, [id]: r?.[0] || null }))).catch(() => {}));
+  }, [idsClientes]);
+  React.useEffect(() => { if (!carrito.length) setFichasDe({}); }, [carrito.length]);
+  const puedeGratis = (l) => {
+    const f = fichasDe[l.cliente_id];
+    if (!f || !f.al_dia || l.bono) return false;
+    const usadas = carrito.filter((x) => x.usa_fichas && x.cliente_id === l.cliente_id).length;
+    return f.fichas >= f.necesarias * (usadas + 1);
+  };
+  const usarGratis = (l, usar) => setCarrito((c) => c.map((x) => (x.key !== l.key ? x : usar
+    ? { ...x, precio_antes_gratis: x.precio, precio: 0, bono: true, usa_fichas: true, ex: [x.ex, "🎟️ Hora gratis por fichas"].filter(Boolean).join(" · ") }
+    : { ...x, precio: x.precio_antes_gratis ?? x.precio, bono: false, usa_fichas: undefined, precio_antes_gratis: undefined, ex: (x.ex || "").replace(/ ?·? ?🎟️ Hora gratis por fichas/, "") || undefined })));
   const abonarCuenta = async ({ monto, metodo, recibido }) => {
     const items = sinAbono(carrito).map(({ ex, ...it }) => it);
     try {
@@ -241,7 +258,14 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
             <li key={l.key}>
               <span className="nm">{l.nombre}</span><span className="sub">{fmtMoney(l.precio * l.cantidad)}</span>
               {l.ex && <span className="ex">{l.ex}</span>}
-              {l.tipo === "cancha" && <button className="link" style={{ gridColumn: "1 / -1", justifySelf: "start", fontSize: 15 }} onClick={() => setValorDe(l)}>Cambiar valor</button>}
+              {l.tipo === "cancha" && (
+                <span className="row" style={{ gridColumn: "1 / -1", gap: 14 }}>
+                  {!l.usa_fichas && <button className="link" style={{ fontSize: 15 }} onClick={() => setValorDe(l)}>Cambiar valor</button>}
+                  {l.usa_fichas
+                    ? <button className="link" style={{ fontSize: 15, color: "var(--mut)" }} onClick={() => usarGratis(l, false)}>Quitar hora gratis</button>
+                    : puedeGratis(l) && <button className="link gratis" style={{ fontSize: 15 }} onClick={() => usarGratis(l, true)}>🎟️ Usar hora gratis ({fichasDe[l.cliente_id].fichas} fichas)</button>}
+                </span>
+              )}
               {!l.fijo && <div className="qty">
                 {l.tipo === "cancha" ? <button onClick={() => cambiar(l.key, -1)} aria-label="Quitar">×</button> : (
                   <><button onClick={() => cambiar(l.key, -1)} aria-label="Quitar uno">−</button><span className="n">{l.cantidad}</span><button onClick={() => cambiar(l.key, 1)} aria-label="Agregar uno">+</button></>
