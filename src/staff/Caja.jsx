@@ -154,8 +154,9 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     setCarrito([]); setPago(null); avisoGuardado(r, r.cuenta ? `Cuenta "${r.cuenta}" cobrada ✓` : "Venta guardada ✓"); onVendido();
   };
   // Guardar el pedido en una cuenta abierta (nueva o la que está cargada)
+  const sinAbono = (c) => c.filter((l) => l.tipo !== "abono_previo");
   const guardarCuenta = async (nombre) => {
-    const items = carrito.map(({ ex, ...it }) => it);
+    const items = sinAbono(carrito).map(({ ex, ...it }) => it);
     try {
       if (cuenta) {
         await rest(`cuentas_abiertas?id=eq.${cuenta.id}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ items, actualizado_en: new Date().toISOString(), actualizado_por_nombre: perfil.nombre }) });
@@ -167,9 +168,20 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
       setCarrito([]); setCuenta(null); setNombrarCuenta(false); cargarCuentas();
     } catch (e) { toast(esErrorDeRed(e) ? "Sin internet no se pueden guardar cuentas abiertas. Anote a mano y páselo cuando vuelva." : "No se pudo guardar la cuenta: " + e.message, true); }
   };
+  const [abonar, setAbonar] = useState(false);
+  const abonarCuenta = async ({ monto, metodo, recibido }) => {
+    const items = sinAbono(carrito).map(({ ex, ...it }) => it);
+    try {
+      await rpc("abonar_cuenta", { p_cuenta: cuenta.id, p: { monto, metodo, recibido, items, id_local: idLocal() } });
+      toast(`Abono de ${fmtMoney(monto)} a "${cuenta.nombre}" guardado ✓ La cuenta sigue abierta.`);
+      setAbonar(false); setCarrito([]); setCuenta(null); cargarCuentas(); onVendido();
+    } catch (e) { toast(esErrorDeRed(e) ? "Sin internet no se puede abonar a una cuenta. Intente cuando vuelva." : "No se pudo abonar: " + e.message, true); }
+  };
   const abrirCuenta = (c) => {
     if (carrito.length && !cuenta) return toast("Primero cobre o borre el pedido que está en pantalla.", true);
-    setCuenta({ id: c.id, nombre: c.nombre }); setCarrito((c.items || []).map((i, n) => ({ ...i, key: i.key || "c" + n })));
+    setCuenta({ id: c.id, nombre: c.nombre, abonado: c.abonado || 0 });
+    setCarrito([...(c.items || []).map((i, n) => ({ ...i, key: i.key || "c" + n })),
+      ...(c.abonado > 0 ? [{ key: "abono", tipo: "abono_previo", nombre: "Ya abonó a esta cuenta", precio: -c.abonado, cantidad: 1, fijo: true }] : [])]);
   };
   const registrarDebe = async ({ cliente, pagoAhora, metodo, nota, cliente_id }) => {
     const items = carrito.map(({ key, ex, ...it }) => it);
@@ -189,9 +201,9 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
         {cat === "Cuentas" ? (
           <div className="pgrid">
             {cuentas.length ? cuentas.map((c) => {
-              const t = (c.items || []).reduce((a, i) => a + i.precio * i.cantidad, 0);
+              const t = (c.items || []).reduce((a, i) => a + i.precio * i.cantidad, 0) - (c.abonado || 0);
               return <button key={c.id} className={"p cuenta" + (cuenta?.id === c.id ? " hit" : "")} onClick={() => abrirCuenta(c)}>
-                <b>{c.nombre}</b><span>{fmtMoney(t)}</span>
+                <b>{c.nombre}</b><span>{fmtMoney(t)}{c.abonado > 0 && <small style={{ display: "block", fontWeight: 500 }}>ya abonó {fmtMoney(c.abonado)}</small>}</span>
                 <small>Desde {new Date(c.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })} · {(c.items || []).reduce((a, i) => a + i.cantidad, 0)} cosas</small></button>;
             }) : <p className="empty">No hay cuentas abiertas. Para abrir una, arme el pedido y toque "Dejar cuenta abierta".</p>}
           </div>
@@ -230,11 +242,11 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
               <span className="nm">{l.nombre}</span><span className="sub">{fmtMoney(l.precio * l.cantidad)}</span>
               {l.ex && <span className="ex">{l.ex}</span>}
               {l.tipo === "cancha" && <button className="link" style={{ gridColumn: "1 / -1", justifySelf: "start", fontSize: 15 }} onClick={() => setValorDe(l)}>Cambiar valor</button>}
-              <div className="qty">
+              {!l.fijo && <div className="qty">
                 {l.tipo === "cancha" ? <button onClick={() => cambiar(l.key, -1)} aria-label="Quitar">×</button> : (
                   <><button onClick={() => cambiar(l.key, -1)} aria-label="Quitar uno">−</button><span className="n">{l.cantidad}</span><button onClick={() => cambiar(l.key, 1)} aria-label="Agregar uno">+</button></>
                 )}
-              </div>
+              </div>}
             </li>
           )) : <li className="empty">Toque una cancha o un producto</li>}
         </ul>
@@ -252,6 +264,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
           <button className="btn full cuenta-btn" style={{ marginTop: 10 }} onClick={() => (cuenta ? guardarCuenta() : setNombrarCuenta(true))}>
             {cuenta ? `Guardar en la cuenta (pagan después)` : "🧾 Dejar cuenta abierta (pagan al final)"}</button>
         )}
+        {cuenta && total > 0 && <button className="btn full cuenta-btn" style={{ marginTop: 8 }} onClick={() => setAbonar(true)}>💵 Abonar a la cuenta (sigue abierta)</button>}
         {carrito.length > 0 && total > 0 && (<>
           <button className="btn full" style={{ marginTop: 8, color: "var(--bad)" }} onClick={() => setPago("debe")}>No pagó o pagó una parte</button>
           {!cuenta && <button className="btn full" style={{ marginTop: 8, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>}
@@ -259,6 +272,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
         {carrito.length > 0 && !cuenta && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
         {cuenta && (perfil.rol === "admin" || !carrito.length) && <button className="link" style={{ color: "var(--bad)", width: "100%", marginTop: 8 }} onClick={() => setBorrarCuenta(cuenta)}>Borrar esta cuenta</button>}
       </aside>
+      {abonar && <AbonoCuenta cuenta={cuenta} falta={total} onClose={() => setAbonar(false)} onListo={abonarCuenta} />}
       {nombrarCuenta && <NombreCuenta usados={cuentas.map((c) => c.nombre)} onClose={() => setNombrarCuenta(false)} onListo={guardarCuenta} />}
       {borrarCuenta && <Confirmar titulo={`¿Borrar la cuenta "${borrarCuenta.nombre}"?`} texto="Se borra sin cobrar. Solo si se abrió por error." si="Sí, borrar"
         onNo={() => setBorrarCuenta(null)} onSi={async () => {
@@ -279,6 +293,38 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
   );
 }
 
+
+// ---------- Abono a una cuenta abierta ----------
+function AbonoCuenta({ cuenta, falta, onClose, onListo }) {
+  const [monto, setMonto] = useState(0);
+  const [metodo, setMetodo] = useState("efectivo");
+  const [recibido, setRecibido] = useState(0);
+  const [okEf, setOkEf] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const listo = monto > 0 && monto <= falta && (metodo === "bold" || okEf);
+  return (
+    <Modal onClose={onClose}>
+      <h3>Abonar a "{cuenta.nombre}"</h3>
+      <p className="muted" style={{ marginTop: 0 }}>La cuenta debe {fmtMoney(falta)}. El abono entra a la caja de hoy y <b>la cuenta sigue abierta</b> para que sigan pidiendo.</p>
+      <label className="lb">¿Cuánto abona?</label>
+      <Plata value={monto} onChange={(v) => setMonto(Math.min(v, falta))} />
+      <div className="pills" style={{ marginTop: 8 }}>
+        <button className="pill" aria-pressed={metodo === "efectivo"} onClick={() => setMetodo("efectivo")}>Efectivo</button>
+        <button className="pill" aria-pressed={metodo === "bold"} onClick={() => setMetodo("bold")}>Bold / QR</button>
+      </div>
+      {metodo === "efectivo" && monto > 0 && (<>
+        <div className="muted" style={{ marginTop: 10 }}>¿Con cuánto paga?</div>
+        <Billetes debe={monto} onCambio={(r, ok) => { setRecibido(r); setOkEf(ok); }} />
+      </>)}
+      {metodo === "bold" && <p>Confirme que <b>el pago ya llegó</b> a Bold.</p>}
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn ok big" disabled={!listo || ocupado} onClick={async () => { setOcupado(true); await onListo({ monto, metodo, recibido: metodo === "efectivo" ? recibido : 0 }); setOcupado(false); }}>
+          {ocupado ? "Guardando…" : `Abonar ${fmtMoney(monto)}`}</button>
+      </div>
+    </Modal>
+  );
+}
 
 // ---------- Nombre de la cuenta abierta ----------
 function NombreCuenta({ usados, onClose, onListo }) {
@@ -889,6 +935,7 @@ export function resumen(ventas) {
     for (const i of v.items || []) {
       const sub = (i.precio || 0) * (i.cantidad || 0);
       if (i.tipo === "cancha") { r.canchas += sub; if (i.bono) r.bonos++; }
+      else if (i.tipo === "abono_cuenta" || i.tipo === "abono_previo") r.cafeteria += sub; // abono de cuenta abierta: plata adelantada, se descuenta al cobrar
       else { r.cafeteria += sub; if (i.costo == null) r.sinCosto = true; else r.ganancia += sub - i.costo * i.cantidad; }
     }
   }

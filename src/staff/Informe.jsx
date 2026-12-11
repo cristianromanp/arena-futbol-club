@@ -37,6 +37,8 @@ export function Informe() {
           c.horas += hs; c.valor += sub; if (i.bono) c.gratis++;
           const h = (porHora[i.hora || "?"] ||= { horas: 0, valor: 0 }); h.horas += hs; h.valor += sub;
           const t = (porTipo[i.reserva_tipo || "diaria"] ||= { horas: 0, valor: 0 }); t.horas += hs; t.valor += sub;
+        } else if (i.tipo === "abono_cuenta" || i.tipo === "abono_previo") {
+          continue; // abonos de cuentas abiertas: se compensan al cobrar la cuenta
         } else {
           const p = (porProducto[i.nombre] ||= { unidades: 0, valor: 0, ganancia: 0, sinCosto: false });
           p.unidades += i.cantidad; p.valor += sub;
