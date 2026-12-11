@@ -171,7 +171,7 @@ export async function funcion(nombre, body) {
 
 // ---------- Reservas de un día (incluye las fijas de semanas anteriores) ----------
 export async function reservasDelDia(fecha) {
-  const sel = "select=*,clientes(id,nombre,telefono,cedula,de_confianza,es_policia),canchas(id,nombre,formato)";
+  const sel = "select=*,clientes(id,nombre,telefono,cedula,de_confianza,es_policia,cobro_mensual,precio_hora),canchas(id,nombre,formato)";
   const [rs, ex] = await Promise.all([
     rest(`reservas?estado=in.(confirmada,pendiente)&or=(fecha.eq.${fecha},and(es_fija.is.true,fecha.lte.${fecha}))&order=hora.asc&${sel}`),
     rest(`reserva_excepciones?fecha=eq.${fecha}&select=reserva_id,motivo`),

@@ -8,6 +8,7 @@ import { Informe } from "./Informe.jsx";
 import { Equipo } from "./Equipo.jsx";
 import { PorConfirmar } from "./PorConfirmar.jsx";
 import { PorCobrar } from "./PorCobrar.jsx";
+import { CuentaCobro } from "./CuentaCobro.jsx";
 import { leerCola, leerErrores, subirCola, ventasDeLaCola, descartarError } from "../lib/cola.js";
 
 function Login({ onEntrar }) {
@@ -123,7 +124,7 @@ function Panel({ perfil, onSalir }) {
   };
   const cargarPendientes = async () => {
     try {
-      const ps = await rest(`reservas?estado=eq.pendiente&fecha=gte.${hoyYMD()}&order=creado_en.asc&select=*,clientes(id,nombre,telefono,cedula,de_confianza,es_policia),canchas(id,nombre,formato)`) || [];
+      const ps = await rest(`reservas?estado=eq.pendiente&fecha=gte.${hoyYMD()}&order=creado_en.asc&select=*,clientes(id,nombre,telefono,cedula,de_confianza,es_policia,cobro_mensual,precio_hora),canchas(id,nombre,formato)`) || [];
       setPendientes(ps);
       const ids = new Set(ps.map((p) => p.id));
       if (vistas.current) {
@@ -200,7 +201,7 @@ function Panel({ perfil, onSalir }) {
         {tab === "inventario" && caja && <Inventario productos={productos} perfil={perfil} toast={toast} onCambio={cargarProductos} />}
         {tab === "ventas" && caja && <VentasDia ventas={ventas} toast={toast} perfil={perfil} onAnulada={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "cierre" && caja && <Cierre ventas={ventas} perfil={perfil} toast={toast} />}
-        {tab === "informe" && admin && <Informe />}
+        {tab === "informe" && admin && <><Informe /><CuentaCobro toast={toast} /></>}
         {tab === "equipo" && admin && <Equipo perfil={perfil} toast={toast} />}
       </main>
       {toastVista}

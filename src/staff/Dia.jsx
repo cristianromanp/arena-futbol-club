@@ -7,7 +7,10 @@ const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
 // Valor a cobrar de una reserva en un día
 export const DESC_POLICIA = 5000;
 export function valorReserva(r, tarifas) {
-  const tarifa = precioCancha(tarifas, r.canchas?.formato || "Fútbol 6", r.hora) || 0;
+  // Algunos clientes tienen precio propio por hora (ej. Deportivo Pasto: $25.000)
+  const propio = r.clientes?.precio_hora;
+  const tarifa = propio ?? (precioCancha(tarifas, r.canchas?.formato || "Fútbol 6", r.hora) || 0);
+  if (propio != null) return { tarifa, descuento: 0, policia: 0, deposito: 0, cobrar: r.es_gratis ? 0 : tarifa, propio: true, cobroMensual: !!r.clientes?.cobro_mensual };
   if (r.es_gratis) return { tarifa, descuento: 0, policia: 0, deposito: 0, cobrar: 0 };
   const descuento = Math.round((tarifa * (r.descuento_porcentaje || 0)) / 100);
   // Policías: $5.000 menos por hora, a cualquier hora
@@ -115,6 +118,75 @@ function Fichas({ clienteId, perfil, toast }) {
   );
 }
 
+
+// ---------- Firma de la hora jugada (clientes con cuenta de cobro) ----------
+function Firma({ r, fecha, valor, perfil, toast }) {
+  const [hecha, setHecha] = useState(undefined);
+  const [abierto, setAbierto] = useState(false);
+  const cargar = async () => {
+    try { const f = await rest(`horas_firmadas?reserva_id=eq.${r.id}&fecha=eq.${fecha}&select=firmado_por,firma,creado_en,registrado_por_nombre`); setHecha(f?.[0] || null); }
+    catch { setHecha(null); }
+  };
+  useEffect(() => { cargar(); }, [r.id, fecha]);
+  if (hecha === undefined) return null;
+  return (
+    <div className="firma-box">
+      {hecha ? (<>
+        <div><b>✍️ Hora firmada</b> por {hecha.firmado_por} · {new Date(hecha.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</div>
+        <img src={hecha.firma} alt={`Firma de ${hecha.firmado_por}`} className="firma-img" />
+      </>) : (<>
+        <div>Esta hora no se cobra aquí: va en la <b>cuenta de cobro</b> ({fmtMoney(valor)} la hora). Cuando terminen de jugar, pídale al encargado que firme.</div>
+        <button className="btn pri big full" style={{ marginTop: 10 }} onClick={() => setAbierto(true)}>✍️ Firmar hora jugada</button>
+      </>)}
+      {abierto && <PadFirma titulo={`${r.clientes?.nombre} · ${r.canchas?.nombre} · ${horaBonita(r.hora)}`} onClose={() => setAbierto(false)}
+        onListo={async (nombre, imagen) => {
+          try {
+            await rest("horas_firmadas", { method: "POST", prefer: "return=minimal", body: JSON.stringify({
+              reserva_id: r.id, fecha, cliente_id: r.cliente_id, cancha: r.canchas?.nombre, hora: r.hora, valor, firmado_por: nombre, firma: imagen, registrado_por_nombre: perfil.nombre }) });
+            toast("Hora firmada ✓"); setAbierto(false); cargar();
+          } catch (e) { toast("No se pudo guardar la firma: " + e.message, true); }
+        }} />}
+    </div>
+  );
+}
+
+function PadFirma({ titulo, onClose, onListo }) {
+  const ref = React.useRef(null);
+  const [nombre, setNombre] = useState("");
+  const [trazo, setTrazo] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  useEffect(() => {
+    const c = ref.current; const ctx = c.getContext("2d");
+    const escala = window.devicePixelRatio || 1;
+    c.width = c.clientWidth * escala; c.height = c.clientHeight * escala; ctx.scale(escala, escala);
+    ctx.lineWidth = 2.6; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#111827";
+    let pintando = false;
+    const pos = (e) => { const b = c.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    const abajo = (e) => { pintando = true; c.setPointerCapture(e.pointerId); const [x, y] = pos(e); ctx.beginPath(); ctx.moveTo(x, y); e.preventDefault(); };
+    const mover = (e) => { if (!pintando) return; const [x, y] = pos(e); ctx.lineTo(x, y); ctx.stroke(); setTrazo(true); e.preventDefault(); };
+    const arriba = () => { pintando = false; };
+    c.addEventListener("pointerdown", abajo); c.addEventListener("pointermove", mover); c.addEventListener("pointerup", arriba); c.addEventListener("pointercancel", arriba);
+    return () => { c.removeEventListener("pointerdown", abajo); c.removeEventListener("pointermove", mover); c.removeEventListener("pointerup", arriba); c.removeEventListener("pointercancel", arriba); };
+  }, []);
+  const borrar = () => { const c = ref.current; c.getContext("2d").clearRect(0, 0, c.width, c.height); setTrazo(false); };
+  return (
+    <Modal onClose={onClose}>
+      <h3>Firma de hora jugada</h3>
+      <p className="muted" style={{ marginTop: 0 }}>{titulo}</p>
+      <label className="lb">Nombre de quien firma</label>
+      <input className="in" value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej.: profesor Carlos" />
+      <label className="lb">Firme aquí con el dedo</label>
+      <canvas ref={ref} className="pad-firma" />
+      <button className="link" style={{ marginTop: 6 }} onClick={borrar}>Borrar y firmar de nuevo</button>
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn ok big" disabled={!trazo || nombre.trim().length < 3 || ocupado}
+          onClick={async () => { setOcupado(true); await onListo(nombre.trim(), ref.current.toDataURL("image/png")); setOcupado(false); }}>{ocupado ? "Guardando…" : "Guardar firma"}</button>
+      </div>
+    </Modal>
+  );
+}
+
 function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, onCobrar, onClose, onCambio }) {
   const [conf, setConf] = useState(null);
   const v = valorReserva(r, tarifas);
@@ -138,20 +210,21 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       {r.estado === "pendiente" && <Confirmacion r={r} perfil={perfil} toast={toast} onListo={async () => { await onCambio(); onClose(); }} />}
       {r.estado !== "pendiente" && telReserva(r) && <p className="muted">Cel. <a href={`tel:${telReserva(r)}`}>{telBonito(telReserva(r))}</a></p>}
       <ul className="calc">
-        <li><span>Valor de la hora</span><b>{fmtMoney(v.tarifa)}</b></li>
+        <li><span>Valor de la hora{v.propio ? " (precio especial)" : ""}</span><b>{fmtMoney(v.tarifa)}</b></li>
         {v.descuento > 0 && <li><span>Descuento {r.descuento_porcentaje}% {r.motivo_descuento ? `(${r.motivo_descuento})` : ""}</span><b>-{fmtMoney(v.descuento)}</b></li>}
         {v.policia > 0 && <li><span>Descuento policía</span><b>-{fmtMoney(v.policia)}</b></li>}
         {v.deposito > 0 && <li><span>Ya pagó por adelantado</span><b>-{fmtMoney(v.deposito)}</b></li>}
         {r.es_gratis && <li><span>Hora gratis por bono</span><b>$0</b></li>}
-        <li><span><b>Cobrar hoy</b></span><b>{fmtMoney(v.cobrar)}</b></li>
+        {v.cobroMensual ? <li><span><b>Se cobra</b></span><b>En la cuenta de cobro</b></li> : <li><span><b>Cobrar hoy</b></span><b>{fmtMoney(v.cobrar)}</b></li>}
         <li><span>{r.es_fija ? "Depósito" : "Pago por adelantado"}</span><b>{r.monto_deposito
           ? (r.deposito_pagado ? `Pagado (${fmtMoney(r.monto_deposito)})` : `Por confirmar en Bold (${fmtMoney(r.monto_deposito)})`)
           : r.es_fija ? "Sin depósito" : "Paga en la cancha"}</b></li>
       </ul>
       {r.notas && <p className="muted">{r.notas}</p>}
-      {r.cliente_id && <Fichas clienteId={r.cliente_id} perfil={perfil} toast={toast} />}
+      {r.cliente_id && !v.cobroMensual && <Fichas clienteId={r.cliente_id} perfil={perfil} toast={toast} />}
 
-      {!pagada && perfil.rol !== "vendedor" && <button className="btn ok big full" style={{ marginTop: 14 }} onClick={onCobrar}>Cobrar {fmtMoney(v.cobrar)}</button>}
+      {v.cobroMensual ? <Firma r={r} fecha={fecha} valor={v.tarifa} perfil={perfil} toast={toast} />
+        : !pagada && perfil.rol !== "vendedor" && <button className="btn ok big full" style={{ marginTop: 14 }} onClick={onCobrar}>Cobrar {fmtMoney(v.cobrar)}</button>}
 
       {libres.length > 0 && (
         <>

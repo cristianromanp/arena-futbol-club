@@ -121,7 +121,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
   const total = carrito.reduce((a, l) => a + l.precio * l.cantidad, 0);
   const enCarrito = new Set(carrito.map((l) => l.key));
   const enCuentas = new Set(cuentas.filter((c) => c.id !== cuenta?.id).flatMap((c) => (c.items || []).map((i) => i.key)));
-  const porCobrar = hoy.filter((r) => !cobradas.has(r.id + "|" + hoyYMD()) && !enCarrito.has("r" + r.id + hoyYMD()) && !enCuentas.has("r" + r.id + hoyYMD()))
+  const porCobrar = hoy.filter((r) => !r.clientes?.cobro_mensual && !cobradas.has(r.id + "|" + hoyYMD()) && !enCarrito.has("r" + r.id + hoyYMD()) && !enCuentas.has("r" + r.id + hoyYMD()))
     .sort((a, b) => hh(a) - hh(b));
   const lista = productos.filter((p) => p.activo && p.precio > 0 && (cat === "Todo" || p.categoria === cat) && (!q || norm(p.nombre).includes(norm(q))));
 
