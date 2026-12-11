@@ -183,6 +183,16 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     const usadas = carrito.filter((x) => x.usa_fichas && x.cliente_id === l.cliente_id).length;
     return f.fichas >= f.necesarias * (usadas + 1);
   };
+  // Premio alterno a la hora gratis: un cajón de cerveza Poker
+  const poker = productos.find((p) => p.activo && norm(p.nombre) === norm(PREMIO_CERVEZA.nombre));
+  const premioCerveza = (l) => {
+    if (!poker) return toast(`No encuentro el producto "${PREMIO_CERVEZA.nombre}" en el inventario.`, true);
+    setCarrito((c) => [...c, {
+      key: "premio" + l.cliente_id, tipo: "producto", producto_id: poker.id, nombre: `${poker.nombre} · premio por fichas (${l.cliente})`,
+      precio: 0, cantidad: PREMIO_CERVEZA.cantidad, costo: poker.costo ?? null, usa_fichas: true, premio: true, cliente_id: l.cliente_id, cliente: l.cliente, fijo: true,
+      ex: `🍺 Cajón de ${PREMIO_CERVEZA.cantidad} en vez de la hora gratis`,
+    }]);
+  };
   const usarGratis = (l, usar) => setCarrito((c) => c.map((x) => (x.key !== l.key ? x : usar
     ? { ...x, precio_antes_gratis: x.precio, precio: 0, bono: true, usa_fichas: true, ex: [x.ex, "🎟️ Hora gratis por fichas"].filter(Boolean).join(" · ") }
     : { ...x, precio: x.precio_antes_gratis ?? x.precio, bono: false, usa_fichas: undefined, precio_antes_gratis: undefined, ex: (x.ex || "").replace(/ ?·? ?🎟️ Hora gratis por fichas/, "") || undefined })));
@@ -263,9 +273,13 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
                   {!l.usa_fichas && <button className="link" style={{ fontSize: 15 }} onClick={() => setValorDe(l)}>Cambiar valor</button>}
                   {l.usa_fichas
                     ? <button className="link" style={{ fontSize: 15, color: "var(--mut)" }} onClick={() => usarGratis(l, false)}>Quitar hora gratis</button>
-                    : puedeGratis(l) && <button className="link gratis" style={{ fontSize: 15 }} onClick={() => usarGratis(l, true)}>🎟️ Usar hora gratis ({fichasDe[l.cliente_id].fichas} fichas)</button>}
+                    : puedeGratis(l) && <>
+                      <button className="link gratis" style={{ fontSize: 15 }} onClick={() => usarGratis(l, true)}>🎟️ Usar hora gratis ({fichasDe[l.cliente_id].fichas} fichas)</button>
+                      <button className="link gratis" style={{ fontSize: 15 }} onClick={() => premioCerveza(l)}>🍺 O un cajón de Poker</button>
+                    </>}
                 </span>
               )}
+              {l.premio && <button className="link" style={{ gridColumn: "1 / -1", justifySelf: "start", fontSize: 15, color: "var(--mut)" }} onClick={() => setCarrito((c) => c.filter((x) => x.key !== l.key))}>Quitar premio</button>}
               {!l.fijo && <div className="qty">
                 {l.tipo === "cancha" ? <button onClick={() => cambiar(l.key, -1)} aria-label="Quitar">×</button> : (
                   <><button onClick={() => cambiar(l.key, -1)} aria-label="Quitar uno">−</button><span className="n">{l.cantidad}</span><button onClick={() => cambiar(l.key, 1)} aria-label="Agregar uno">+</button></>
@@ -435,6 +449,7 @@ function TiempoExtra({ canchas, tarifas, onClose, onListo }) {
     </Modal>
   );
 }
+export const PREMIO_CERVEZA = { nombre: "Poker botella", cantidad: 30 }; // premio alterno a la hora gratis
 const HORAS_EXTRA = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 export function lineaCancha(r, fecha, tarifas) {
