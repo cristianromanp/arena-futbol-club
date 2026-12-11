@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
-import { venderSeguro, leerCola } from "../lib/cola.js";
-import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD, precioCancha } from "../lib/api.js";
+import { venderSeguro, leerCola, idLocal } from "../lib/cola.js";
+import { rest, rpc, funcion, reservasDelDia, fmtMoney, horaBonita, hoyYMD, precioCancha, esErrorDeRed } from "../lib/api.js";
 import { Modal, Confirmar, Billetes, Plata, CATS, useCada, useLector, pito, pareceCodigo } from "./comun.jsx";
 import { valorReserva } from "./Dia.jsx";
 
@@ -104,7 +104,12 @@ function useEscaner(productos, onProducto, toast, { activo = true, conUnidades =
 }
 
 // ---------- Vender ----------
-export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, setCarrito, onVendido, toast, perfil }) {
+export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, setCarrito, cuenta, setCuenta, onVendido, toast, perfil }) {
+  const [cuentas, setCuentas] = useState([]);
+  const [nombrarCuenta, setNombrarCuenta] = useState(false);
+  const [borrarCuenta, setBorrarCuenta] = useState(null);
+  const cargarCuentas = async () => { try { setCuentas(await rest("cuentas_abiertas?estado=eq.abierta&order=creado_en.asc") || []); } catch { /* reintenta */ } };
+  useCada(cargarCuentas, 20000, []);
   const [valorDe, setValorDe] = useState(null); // línea de cancha a la que se le cambia el valor
   const [extra, setExtra] = useState(false);
   const [cat, setCat] = useState("Canchas");
@@ -115,7 +120,8 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
 
   const total = carrito.reduce((a, l) => a + l.precio * l.cantidad, 0);
   const enCarrito = new Set(carrito.map((l) => l.key));
-  const porCobrar = hoy.filter((r) => !cobradas.has(r.id + "|" + hoyYMD()) && !enCarrito.has("r" + r.id + hoyYMD()))
+  const enCuentas = new Set(cuentas.filter((c) => c.id !== cuenta?.id).flatMap((c) => (c.items || []).map((i) => i.key)));
+  const porCobrar = hoy.filter((r) => !cobradas.has(r.id + "|" + hoyYMD()) && !enCarrito.has("r" + r.id + hoyYMD()) && !enCuentas.has("r" + r.id + hoyYMD()))
     .sort((a, b) => hh(a) - hh(b));
   const lista = productos.filter((p) => p.activo && p.precio > 0 && (cat === "Todo" || p.categoria === cat) && (!q || norm(p.nombre).includes(norm(q))));
 
@@ -133,17 +139,43 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
   }, toast, { activo: !pago, onCreado: onVendido });
 
   const avisoGuardado = (r, txt) => toast(r.enLinea ? txt : "Sin internet: quedó guardada en la tablet y se sube sola cuando vuelva ✓");
+  // Si el pedido es una cuenta abierta, se cobra la cuenta (y se cierra); si no, es una venta normal
+  const vender = async (p) => {
+    if (!cuenta) return venderSeguro(p);
+    try { await rpc("cobrar_cuenta", { p_cuenta: cuenta.id, p: { ...p, id_local: idLocal() } }); }
+    catch (e) { if (esErrorDeRed(e)) throw new Error("Sin internet no se puede cobrar una cuenta abierta. Espere a que vuelva o cóbrela como venta normal (toque Soltar cuenta)."); throw e; }
+    const n = cuenta.nombre; setCuenta(null); cargarCuentas();
+    return { enLinea: true, cuenta: n };
+  };
   const registrar = async (metodo, recibido, bold, nota) => {
     const efectivo = total - bold;
     const items = carrito.map(({ key, ex, ...it }) => it);
-    const r = await venderSeguro({ metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items, nota });
-    setCarrito([]); setPago(null); avisoGuardado(r, "Venta guardada ✓"); onVendido();
+    const r = await vender({ metodo, total, efectivo, bold, recibido, vueltas: metodo === "bold" || metodo === "gratis" ? 0 : recibido - efectivo, items, nota });
+    setCarrito([]); setPago(null); avisoGuardado(r, r.cuenta ? `Cuenta "${r.cuenta}" cobrada ✓` : "Venta guardada ✓"); onVendido();
+  };
+  // Guardar el pedido en una cuenta abierta (nueva o la que está cargada)
+  const guardarCuenta = async (nombre) => {
+    const items = carrito.map(({ ex, ...it }) => it);
+    try {
+      if (cuenta) {
+        await rest(`cuentas_abiertas?id=eq.${cuenta.id}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ items, actualizado_en: new Date().toISOString(), actualizado_por_nombre: perfil.nombre }) });
+        toast(`Guardado en la cuenta "${cuenta.nombre}" ✓`);
+      } else {
+        await rest("cuentas_abiertas", { method: "POST", prefer: "return=minimal", body: JSON.stringify({ nombre: nombre.trim(), items, creado_por_nombre: perfil.nombre }) });
+        toast(`Cuenta "${nombre.trim()}" abierta ✓`);
+      }
+      setCarrito([]); setCuenta(null); setNombrarCuenta(false); cargarCuentas();
+    } catch (e) { toast(esErrorDeRed(e) ? "Sin internet no se pueden guardar cuentas abiertas. Anote a mano y páselo cuando vuelva." : "No se pudo guardar la cuenta: " + e.message, true); }
+  };
+  const abrirCuenta = (c) => {
+    if (carrito.length && !cuenta) return toast("Primero cobre o borre el pedido que está en pantalla.", true);
+    setCuenta({ id: c.id, nombre: c.nombre }); setCarrito((c.items || []).map((i, n) => ({ ...i, key: i.key || "c" + n })));
   };
   const registrarDebe = async ({ cliente, pagoAhora, metodo, nota, cliente_id }) => {
     const items = carrito.map(({ key, ex, ...it }) => it);
     const met = pagoAhora === 0 ? "debe" : metodo;
     const bold = met === "bold" ? pagoAhora : 0, efectivo = met === "efectivo" ? pagoAhora : 0;
-    const r = await venderSeguro({ metodo: met, total, efectivo, bold, recibido: efectivo, vueltas: 0, items, nota, debe: total - pagoAhora, cliente, cliente_id });
+    const r = await vender({ metodo: met, total, efectivo, bold, recibido: efectivo, vueltas: 0, items, nota, debe: total - pagoAhora, cliente, cliente_id });
     setCarrito([]); setPago(null); avisoGuardado(r, `Guardado ✓ ${cliente} queda debiendo ${fmtMoney(total - pagoAhora)}`); onVendido();
   };
 
@@ -151,9 +183,19 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     <div className="sell">
       <div>
         <div className="pills">
-          {["Canchas", "Todo", ...CATS].map((c) => <button key={c} className="pill" aria-pressed={cat === c} onClick={() => setCat(c)}>{c === "Canchas" ? `Canchas de hoy (${porCobrar.length})` : c}</button>)}
+          {["Cuentas", "Canchas", "Todo", ...CATS].map((c) => <button key={c} className={"pill" + (c === "Cuentas" && cuentas.length ? " cuentas" : "")} aria-pressed={cat === c} onClick={() => setCat(c)}>
+            {c === "Canchas" ? `Canchas de hoy (${porCobrar.length})` : c === "Cuentas" ? `🧾 Cuentas abiertas (${cuentas.length})` : c}</button>)}
         </div>
-        {cat === "Canchas" ? (<>
+        {cat === "Cuentas" ? (
+          <div className="pgrid">
+            {cuentas.length ? cuentas.map((c) => {
+              const t = (c.items || []).reduce((a, i) => a + i.precio * i.cantidad, 0);
+              return <button key={c.id} className={"p cuenta" + (cuenta?.id === c.id ? " hit" : "")} onClick={() => abrirCuenta(c)}>
+                <b>{c.nombre}</b><span>{fmtMoney(t)}</span>
+                <small>Desde {new Date(c.creado_en).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })} · {(c.items || []).reduce((a, i) => a + i.cantidad, 0)} cosas</small></button>;
+            }) : <p className="empty">No hay cuentas abiertas. Para abrir una, arme el pedido y toque "Dejar cuenta abierta".</p>}
+          </div>
+        ) : cat === "Canchas" ? (<>
           <button className="btn full" style={{ marginBottom: 12 }} onClick={() => setExtra(true)}>⏱️ Tiempo extra (media hora, una hora…)</button>
           <div className="pgrid">
             {porCobrar.length ? porCobrar.map((r) => {
@@ -175,8 +217,13 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
           </>
         )}
       </div>
-      <aside className="card ticket">
-        <h2>Pedido</h2>
+      <aside className={"card ticket" + (cuenta ? " con-cuenta" : "")}>
+        {cuenta ? (
+          <div className="cuenta-head">
+            <h2>🧾 {cuenta.nombre}</h2>
+            <button className="link" onClick={() => { setCuenta(null); setCarrito([]); }}>Soltar cuenta</button>
+          </div>
+        ) : <h2>Pedido</h2>}
         <ul className="lines">
           {carrito.length ? carrito.map((l) => (
             <li key={l.key}>
@@ -201,12 +248,24 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
             <button className="btn dark wide" disabled={!carrito.length} onClick={() => setPago("dividido")}>Dividido: efectivo + Bold</button>
           </div>
         )}
+        {carrito.length > 0 && (
+          <button className="btn full cuenta-btn" style={{ marginTop: 10 }} onClick={() => (cuenta ? guardarCuenta() : setNombrarCuenta(true))}>
+            {cuenta ? `Guardar en la cuenta (pagan después)` : "🧾 Dejar cuenta abierta (pagan al final)"}</button>
+        )}
         {carrito.length > 0 && total > 0 && (<>
-          <button className="btn full" style={{ marginTop: 10, color: "var(--bad)" }} onClick={() => setPago("debe")}>No pagó o pagó una parte</button>
-          <button className="btn full" style={{ marginTop: 8, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>
+          <button className="btn full" style={{ marginTop: 8, color: "var(--bad)" }} onClick={() => setPago("debe")}>No pagó o pagó una parte</button>
+          {!cuenta && <button className="btn full" style={{ marginTop: 8, color: "var(--pur)" }} onClick={() => setPago("cortesia")}>Cortesía (regalo autorizado)</button>}
         </>)}
-        {carrito.length > 0 && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
+        {carrito.length > 0 && !cuenta && <button className="link" style={{ color: "var(--mut)", width: "100%", marginTop: 8 }} onClick={() => setCarrito([])}>Borrar pedido</button>}
+        {cuenta && (perfil.rol === "admin" || !carrito.length) && <button className="link" style={{ color: "var(--bad)", width: "100%", marginTop: 8 }} onClick={() => setBorrarCuenta(cuenta)}>Borrar esta cuenta</button>}
       </aside>
+      {nombrarCuenta && <NombreCuenta usados={cuentas.map((c) => c.nombre)} onClose={() => setNombrarCuenta(false)} onListo={guardarCuenta} />}
+      {borrarCuenta && <Confirmar titulo={`¿Borrar la cuenta "${borrarCuenta.nombre}"?`} texto="Se borra sin cobrar. Solo si se abrió por error." si="Sí, borrar"
+        onNo={() => setBorrarCuenta(null)} onSi={async () => {
+          try { await rest(`cuentas_abiertas?id=eq.${borrarCuenta.id}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ estado: "anulada", actualizado_por_nombre: perfil.nombre, actualizado_en: new Date().toISOString() }) });
+            toast("Cuenta borrada"); setBorrarCuenta(null); setCuenta(null); setCarrito([]); cargarCuentas(); }
+          catch (e) { toast(e.message, true); }
+        }} />}
       {valorDe && <CambiarValor linea={valorDe} onClose={() => setValorDe(null)}
         onListo={(nueva) => { setCarrito((c) => c.map((x) => (x.key === nueva.key ? nueva : x))); setValorDe(null); }} />}
       {extra && <TiempoExtra canchas={canchas} tarifas={tarifas} onClose={() => setExtra(false)}
@@ -220,6 +279,26 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
   );
 }
 
+
+// ---------- Nombre de la cuenta abierta ----------
+function NombreCuenta({ usados, onClose, onListo }) {
+  const [n, setN] = useState("");
+  const sugeridos = ["Mesa 1", "Mesa 2", "Mesa 3", "Mesa 4", "Mesa 5", "Mesa 6"].filter((m) => !usados.includes(m));
+  const repetido = usados.some((u) => u.toLowerCase() === n.trim().toLowerCase());
+  return (
+    <Modal onClose={onClose}>
+      <h3>Dejar cuenta abierta</h3>
+      <p className="muted" style={{ marginTop: 0 }}>Póngale un nombre para reconocerla: la mesa, el equipo o el cliente.</p>
+      <div className="pills" style={{ marginBottom: 8 }}>{sugeridos.map((m) => <button key={m} className="pill" aria-pressed={n === m} onClick={() => setN(m)}>{m}</button>)}</div>
+      <input className="in" autoFocus value={n} onChange={(e) => setN(e.target.value)} placeholder="Ej.: Mesa 3 · equipo de Juan" />
+      {repetido && <p className="muted" style={{ color: "var(--bad)" }}>Ya hay una cuenta abierta con ese nombre.</p>}
+      <div className="two" style={{ marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Volver</button>
+        <button className="btn pri big" disabled={n.trim().length < 2 || repetido} onClick={() => onListo(n)}>Abrir cuenta</button>
+      </div>
+    </Modal>
+  );
+}
 
 // ---------- Cambiar el valor de una cancha (media hora, hora y media, valor acordado) ----------
 function CambiarValor({ linea, onClose, onListo }) {
@@ -290,11 +369,11 @@ const HORAS_EXTRA = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 export function lineaCancha(r, fecha, tarifas) {
   const v = valorReserva(r, tarifas);
-  const ex = [r.es_gratis && "Gratis por bono", v.descuento > 0 && `Descuento ${r.descuento_porcentaje}%`, v.deposito > 0 && `Menos depósito ${fmtMoney(v.deposito)}`].filter(Boolean).join(" · ");
+  const ex = [r.es_gratis && "Gratis por bono", v.descuento > 0 && `Descuento ${r.descuento_porcentaje}%`, v.policia > 0 && `Policía −${fmtMoney(v.policia)}`, v.deposito > 0 && `Menos depósito ${fmtMoney(v.deposito)}`].filter(Boolean).join(" · ");
   return {
     key: "r" + r.id + fecha, tipo: "cancha", reserva_id: r.id, fecha_juego: fecha, cancha: r.canchas?.nombre, hora: String(r.hora).slice(0, 5),
     reserva_tipo: r.tipo, cliente: r.clientes?.nombre, cliente_id: r.cliente_id, nombre: `${r.canchas?.nombre} · ${horaBonita(r.hora)} · ${r.clientes?.nombre || ""}`,
-    precio: v.cobrar, cantidad: 1, tarifa: v.tarifa, descuento: v.descuento, deposito_descontado: v.deposito, bono: !!r.es_gratis, ex,
+    precio: v.cobrar, cantidad: 1, tarifa: v.tarifa, descuento: v.descuento + (v.policia || 0), policia: v.policia > 0 || undefined, deposito_descontado: v.deposito, bono: !!r.es_gratis, ex,
   };
 }
 
@@ -860,6 +939,9 @@ export function Cierre({ ventas, perfil, toast }) {
   const [hayConteo, setHayConteo] = useState(false);
   const [guardado, setGuardado] = useState(null);
   const [notas, setNotas] = useState("");
+  const [abiertas, setAbiertas] = useState([]);
+  const [confirmarAbiertas, setConfirmarAbiertas] = useState(false);
+  useCada(async () => { try { setAbiertas(await rest("cuentas_abiertas?estado=eq.abierta&select=nombre,items") || []); } catch { /* nada */ } }, 30000, []);
   const hoy = hoyYMD();
   useCada(async () => { try { const c = await rest(`cierres?fecha=eq.${hoy}`); setGuardado(c?.[0] || null); if (c?.[0]?.notas) setNotas((n) => n || c[0].notas); } catch { /* reintenta */ } }, 60000, [hoy]);
   const r = resumen(ventas);
@@ -867,6 +949,7 @@ export function Cierre({ ventas, perfil, toast }) {
   const guardar = async () => {
     if (!hayConteo) return toast("Escriba el efectivo que contó", true);
     const sinSubir = leerCola().length;
+    if (abiertas.length && !confirmarAbiertas) { setConfirmarAbiertas(true); return toast(`Ojo: hay ${abiertas.length} cuenta(s) abiertas sin cobrar. Si igual quiere cerrar, toque Guardar otra vez.`, true); }
     if (sinSubir) return toast(`Hay ${sinSubir} venta(s) guardadas en la tablet sin subir. Espere a que vuelva el internet para cerrar.`, true);
     try {
       const row = { fecha: hoy, quien: perfil.nombre, base, efectivo_ventas: r.efectivo, bold_ventas: r.bold, canchas: r.canchas, cafeteria: r.cafeteria, total: r.total, contado, esperado, diferencia: dif, ventas: ventas.length, notas: notas.trim() || null, quedo_debiendo: r.debe, cobrado_deudas: r.abonos, creado_en: new Date().toISOString() };
@@ -884,6 +967,7 @@ export function Cierre({ ventas, perfil, toast }) {
         <label className="lb">Efectivo que contó al cerrar</label>
         <Plata value={contado} onChange={(v) => { setContado(v); setHayConteo(true); }} />
         {hayConteo && <div className={"change " + (dif === 0 ? "ok" : "bad")}>{dif === 0 ? "La caja cuadra" : dif < 0 ? "Falta dinero" : "Sobra dinero"}<strong>{dif === 0 ? "✓" : fmtMoney(Math.abs(dif))}</strong></div>}
+        {abiertas.length > 0 && <div className="offline">🧾 Hay <b>{abiertas.length} cuenta(s) abiertas</b> sin cobrar ({abiertas.map((c) => c.nombre).join(", ")}). Cóbrelas o páselas a "No pagó" antes de cerrar.</div>}
         <label className="lb">Anotaciones del día</label>
         <textarea className="in" rows={4} value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Lo que pasó hoy: un cliente que no pagó, una pelea, algo dañado, por qué falta o sobra plata…" />
         <button className="btn dark big full" style={{ marginTop: 14 }} onClick={guardar}>Guardar cierre</button>

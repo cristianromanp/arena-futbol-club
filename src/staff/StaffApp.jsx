@@ -51,6 +51,7 @@ function Panel({ perfil, onSalir }) {
   const [canchas, setCanchas] = useState([]);
   const [tarifas, setTarifas] = useState([]);
   const [productosServidor, setProductos] = useState([]);
+  const [cuenta, setCuenta] = useState(null); // cuenta abierta cargada en el pedido
   const [ventasServidor, setVentas] = useState([]);
   const [cola, setCola] = useState(leerCola());
   const [errores, setErrores] = useState(leerErrores());
@@ -122,7 +123,7 @@ function Panel({ perfil, onSalir }) {
   };
   const cargarPendientes = async () => {
     try {
-      const ps = await rest(`reservas?estado=eq.pendiente&fecha=gte.${hoyYMD()}&order=creado_en.asc&select=*,clientes(id,nombre,telefono,cedula,de_confianza),canchas(id,nombre,formato)`) || [];
+      const ps = await rest(`reservas?estado=eq.pendiente&fecha=gte.${hoyYMD()}&order=creado_en.asc&select=*,clientes(id,nombre,telefono,cedula,de_confianza,es_policia),canchas(id,nombre,formato)`) || [];
       setPendientes(ps);
       const ids = new Set(ps.map((p) => p.id));
       if (vistas.current) {
@@ -161,7 +162,7 @@ function Panel({ perfil, onSalir }) {
         <nav className="st-tabs" role="tablist">
           {tabs.map(([id, l]) => (
             <button key={id} role="tab" className="st-tab" aria-selected={tab === id} onClick={() => { setTab(id); if (id === "nueva") setPrevio(null); if (id === "pendientes") setNuevas(false); }}>
-              {l}{id === "vender" && carrito.length > 0 && <span className="n">{carrito.length}</span>}
+              {l}{id === "vender" && carrito.length > 0 && <span className="n">{cuenta ? "🧾" : carrito.length}</span>}
               {id === "pendientes" && pendientes.length > 0 && <span className={"n" + (nuevas ? " alerta" : "")} key={pendientes.length}>{pendientes.length}</span>}
             </button>
           ))}
@@ -190,7 +191,7 @@ function Panel({ perfil, onSalir }) {
         {tab === "dia" && <Dia canchas={canchas} tarifas={tarifas} perfil={perfil} cobradas={cobradas} toast={toast}
           onCobrar={(r, fecha) => { setCarrito((c) => (c.some((l) => l.key === "r" + r.id + fecha) ? c : [...c, lineaCancha(r, fecha, tarifas)])); setTab("vender"); }}
           onNueva={(p) => { setPrevio(p); setTab("nueva"); }} />}
-        {tab === "vender" && caja && <Vender perfil={perfil} productos={productos} tarifas={tarifas} canchas={canchas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} toast={toast}
+        {tab === "vender" && caja && <Vender perfil={perfil} productos={productos} tarifas={tarifas} canchas={canchas} cobradas={cobradas} carrito={carrito} setCarrito={setCarrito} cuenta={cuenta} setCuenta={setCuenta} toast={toast}
           onVendido={() => { cargarVentas(); cargarProductos(); }} />}
         {tab === "nueva" && <NuevaReserva key={JSON.stringify(previo)} canchas={canchas} tarifas={tarifas} perfil={perfil} previo={previo} toast={toast}
           onListo={() => setTab("dia")} />}

@@ -5,13 +5,16 @@ import { Modal, Confirmar, Chip, HORAS, TIPOS, DEP_FIJA, DEP_DIARIA, useCada } f
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
 
 // Valor a cobrar de una reserva en un día
+export const DESC_POLICIA = 5000;
 export function valorReserva(r, tarifas) {
   const tarifa = precioCancha(tarifas, r.canchas?.formato || "Fútbol 6", r.hora) || 0;
-  if (r.es_gratis) return { tarifa, descuento: 0, deposito: 0, cobrar: 0 };
+  if (r.es_gratis) return { tarifa, descuento: 0, policia: 0, deposito: 0, cobrar: 0 };
   const descuento = Math.round((tarifa * (r.descuento_porcentaje || 0)) / 100);
+  // Policías: $5.000 menos por hora, a cualquier hora
+  const policia = r.clientes?.es_policia ? Math.min(DESC_POLICIA, tarifa - descuento) : 0;
   // En las del día el depósito es un abono; en las fijas es una garantía que se queda.
   const deposito = !r.es_fija && r.deposito_pagado ? r.monto_deposito || 0 : 0;
-  return { tarifa, descuento, deposito, cobrar: Math.max(0, tarifa - descuento - deposito) };
+  return { tarifa, descuento, policia, deposito, cobrar: Math.max(0, tarifa - descuento - policia - deposito) };
 }
 
 export function Dia({ canchas, tarifas, perfil, cobradas, onCobrar, onNueva, toast }) {
@@ -129,6 +132,7 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
         <span className="chip">{r.canchas?.nombre || "Sin cancha"} · {horaBonita(r.hora)}</span>
         {r.cancha_flexible && <span className="chip blue">Se puede mover</span>}
         {r.clientes?.de_confianza && <span className="chip fija">De confianza</span>}
+        {r.clientes?.es_policia && <span className="chip blue">👮 Policía</span>}
         {pagada && <span className="chip fija">✓ Cobrada</span>}
       </p>
       {r.estado === "pendiente" && <Confirmacion r={r} perfil={perfil} toast={toast} onListo={async () => { await onCambio(); onClose(); }} />}
@@ -136,6 +140,7 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
       <ul className="calc">
         <li><span>Valor de la hora</span><b>{fmtMoney(v.tarifa)}</b></li>
         {v.descuento > 0 && <li><span>Descuento {r.descuento_porcentaje}% {r.motivo_descuento ? `(${r.motivo_descuento})` : ""}</span><b>-{fmtMoney(v.descuento)}</b></li>}
+        {v.policia > 0 && <li><span>Descuento policía</span><b>-{fmtMoney(v.policia)}</b></li>}
         {v.deposito > 0 && <li><span>Ya pagó por adelantado</span><b>-{fmtMoney(v.deposito)}</b></li>}
         {r.es_gratis && <li><span>Hora gratis por bono</span><b>$0</b></li>}
         <li><span><b>Cobrar hoy</b></span><b>{fmtMoney(v.cobrar)}</b></li>
@@ -167,6 +172,12 @@ function Detalle({ r, fecha, canchas, tarifas, perfil, reservas, pagada, toast, 
           <button className="btn" onClick={() => hacer(() => rest(`clientes?id=eq.${r.cliente_id}`, { method: "PATCH", prefer: "return=minimal",
             body: JSON.stringify({ de_confianza: !r.clientes?.de_confianza, confianza_marcada_por: r.clientes?.de_confianza ? null : perfil.nombre }) }), "Cliente actualizado")}>
             {r.clientes?.de_confianza ? "Quitar confianza" : "Marcar de confianza"}
+          </button>
+        )}
+        {r.cliente_id && (
+          <button className="btn" onClick={() => hacer(() => rest(`clientes?id=eq.${r.cliente_id}`, { method: "PATCH", prefer: "return=minimal",
+            body: JSON.stringify({ es_policia: !r.clientes?.es_policia, policia_marcado_por: r.clientes?.es_policia ? null : perfil.nombre }) }), r.clientes?.es_policia ? "Ya no es policía" : "Marcado como policía: −$5.000 por hora")}>
+            {r.clientes?.es_policia ? "Quitar policía" : "👮 Es policía"}
           </button>
         )}
         {r.es_fija && (
@@ -233,6 +244,7 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
   const [repite, setRepite] = useState(false);
   const [depPagado, setDepPagado] = useState(false);
   const [confianza, setConfianza] = useState(false);
+  const [policiaNuevo, setPoliciaNuevo] = useState(false);
   const [fichas, setFichas] = useState(null);
   const [usarGratis, setUsarGratis] = useState(false);
   useEffect(() => {
@@ -254,7 +266,7 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
     if (limpio.length < 2) { setEncontrados([]); return; }
     try {
       const p = encodeURIComponent(`*${limpio}*`);
-      setEncontrados(await rest(`clientes?or=(nombre.ilike.${p},cedula.ilike.${p},telefono.ilike.${p})&order=nombre&limit=8&select=id,nombre,telefono,cedula,de_confianza`) || []);
+      setEncontrados(await rest(`clientes?or=(nombre.ilike.${p},cedula.ilike.${p},telefono.ilike.${p})&order=nombre&limit=8&select=id,nombre,telefono,cedula,de_confianza,es_policia`) || []);
     } catch { setEncontrados([]); }
   };
 
@@ -276,8 +288,11 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       if (!clienteId) {
         const creado = await rest("clientes", { method: "POST", body: JSON.stringify({
           nombre: nuevo.nombre.trim(), telefono: nuevo.telefono.trim() || null, cedula: nuevo.cedula.trim() || null,
-          de_confianza: confianza, confianza_marcada_por: confianza ? perfil.nombre : null }) });
+          de_confianza: confianza, confianza_marcada_por: confianza ? perfil.nombre : null,
+          es_policia: policiaNuevo, policia_marcado_por: policiaNuevo ? perfil.nombre : null }) });
         clienteId = creado[0].id;
+      } else if (policiaNuevo && !cliente.es_policia) {
+        await rest(`clientes?id=eq.${clienteId}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ es_policia: true, policia_marcado_por: perfil.nombre, ...(confianza && !cliente.de_confianza ? { de_confianza: true, confianza_marcada_por: perfil.nombre } : {}) }) });
       } else if (confianza && !cliente.de_confianza) {
         await rest(`clientes?id=eq.${clienteId}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ de_confianza: true, confianza_marcada_por: perfil.nombre }) });
       }
@@ -322,6 +337,7 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
         <div className="row card" style={{ padding: 10 }}>
           <b className="grow">{cliente.nombre}{cliente.telefono ? ` · ${cliente.telefono}` : ""}</b>
           {cliente.de_confianza && <span className="chip fija">De confianza</span>}
+          {cliente.es_policia && <span className="chip blue">👮 Policía · −$5.000 por hora</span>}
           <button className="link" onClick={() => setCliente(null)}>Cambiar</button>
         </div>
       ) : (
@@ -352,6 +368,9 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       <label className="check"><input type="checkbox" checked={repite} onChange={(e) => setRepite(e.target.checked)} /> Se repite todas las semanas a esta hora</label>
       {!cliente?.de_confianza && (
         <label className="check"><input type="checkbox" checked={confianza} onChange={(e) => setConfianza(e.target.checked)} /> Cliente de confianza (no deja depósito)</label>
+      )}
+      {!cliente?.es_policia && (
+        <label className="check"><input type="checkbox" checked={policiaNuevo} onChange={(e) => setPoliciaNuevo(e.target.checked)} /> 👮 Es policía ($5.000 menos por hora, siempre)</label>
       )}
       {deConfianza ? (
         <p className="muted">Cliente de confianza: no necesita depósito.</p>
