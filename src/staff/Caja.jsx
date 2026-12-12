@@ -200,7 +200,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     const items = sinAbono(carrito).map(({ ex, ...it }) => it);
     try {
       await rpc("abonar_cuenta", { p_cuenta: cuenta.id, p: { monto, metodo, recibido, items, id_local: idLocal() } });
-      toast(`Abono de ${fmtMoney(monto)} a "${cuenta.nombre}" guardado ✓ La cuenta sigue abierta.`);
+      toast(monto >= total ? `Pago completo de "${cuenta.nombre}" ✓ La cuenta quedó cobrada y cerrada.` : `Abono de ${fmtMoney(monto)} a "${cuenta.nombre}" guardado ✓ Faltan ${fmtMoney(total - monto)}.`);
       setAbonar(false); setCarrito([]); setCuenta(null); cargarCuentas(); onVendido();
     } catch (e) { toast(esErrorDeRed(e) ? "Sin internet no se puede abonar a una cuenta. Intente cuando vuelva." : "No se pudo abonar: " + e.message, true); }
   };
@@ -311,7 +311,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
         {cuenta && (perfil.rol === "admin" || !carrito.length) && <button className="link" style={{ color: "var(--bad)", width: "100%", marginTop: 8 }} onClick={() => setBorrarCuenta(cuenta)}>Borrar esta cuenta</button>}
       </aside>
       {abonar && <AbonoCuenta cuenta={cuenta} falta={total} onClose={() => setAbonar(false)} onListo={abonarCuenta} />}
-      {nombrarCuenta && <NombreCuenta usados={cuentas.map((c) => c.nombre)} onClose={() => setNombrarCuenta(false)} onListo={guardarCuenta} />}
+      {nombrarCuenta && <NombreCuenta usados={cuentas.map((c) => c.nombre)} cancha={carrito.find((l) => l.tipo === "cancha" && !l.extra)?.nombre} onClose={() => setNombrarCuenta(false)} onListo={guardarCuenta} />}
       {borrarCuenta && <Confirmar titulo={`¿Borrar la cuenta "${borrarCuenta.nombre}"?`} texto="Se borra sin cobrar. Solo si se abrió por error." si="Sí, borrar"
         onNo={() => setBorrarCuenta(null)} onSi={async () => {
           try { await rest(`cuentas_abiertas?id=eq.${borrarCuenta.id}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ estado: "anulada", actualizado_por_nombre: perfil.nombre, actualizado_en: new Date().toISOString() }) });
@@ -343,9 +343,14 @@ function AbonoCuenta({ cuenta, falta, onClose, onListo }) {
   return (
     <Modal onClose={onClose}>
       <h3>Abonar a "{cuenta.nombre}"</h3>
-      <p className="muted" style={{ marginTop: 0 }}>La cuenta debe {fmtMoney(falta)}. El abono entra a la caja de hoy y <b>la cuenta sigue abierta</b> para que sigan pidiendo.</p>
+      <p className="muted" style={{ marginTop: 0 }}>La cuenta debe {fmtMoney(falta)}. El abono entra a la caja de hoy y <b>la cuenta sigue abierta</b>. Cuando se complete, se cierra sola.</p>
       <label className="lb">¿Cuánto abona?</label>
       <Plata value={monto} onChange={(v) => setMonto(Math.min(v, falta))} />
+      <div className="muted" style={{ marginTop: 8 }}>Dividir entre jugadores:</div>
+      <div className="pills" style={{ marginTop: 4 }}>
+        {[6, 7, 8, 10, 12, 14].map((n) => { const v = Math.min(Math.ceil(falta / n / 500) * 500, falta); return <button key={n} className="pill" aria-pressed={monto === v} onClick={() => setMonto(v)}>{n} jug. · {fmtMoney(v)}</button>; })}
+        <button className="pill" aria-pressed={monto === falta} onClick={() => setMonto(falta)}>Todo lo que falta</button>
+      </div>
       <div className="pills" style={{ marginTop: 8 }}>
         <button className="pill" aria-pressed={metodo === "efectivo"} onClick={() => setMetodo("efectivo")}>Efectivo</button>
         <button className="pill" aria-pressed={metodo === "bold"} onClick={() => setMetodo("bold")}>Bold / QR</button>
@@ -365,9 +370,9 @@ function AbonoCuenta({ cuenta, falta, onClose, onListo }) {
 }
 
 // ---------- Nombre de la cuenta abierta ----------
-function NombreCuenta({ usados, onClose, onListo }) {
-  const [n, setN] = useState("");
-  const sugeridos = ["Mesa 1", "Mesa 2", "Mesa 3", "Mesa 4", "Mesa 5", "Mesa 6"].filter((m) => !usados.includes(m));
+function NombreCuenta({ usados, cancha, onClose, onListo }) {
+  const [n, setN] = useState(cancha && !usados.includes(cancha) ? cancha : "");
+  const sugeridos = [...(cancha ? [cancha] : []), "Mesa 1", "Mesa 2", "Mesa 3", "Mesa 4", "Mesa 5", "Mesa 6"].filter((m) => !usados.includes(m));
   const repetido = usados.some((u) => u.toLowerCase() === n.trim().toLowerCase());
   return (
     <Modal onClose={onClose}>
