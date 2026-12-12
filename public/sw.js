@@ -8,6 +8,7 @@ self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin) return; // los datos (Supabase) no pasan por aquí
+  if (url.pathname === "/index.html") return; // revisión de versión nueva: siempre a internet
   if (req.mode === "navigate") {
     // Página: primero internet; si no hay, la copia guardada
     e.respondWith(fetch(req).then((r) => { const c = r.clone(); caches.open(CACHE).then((x) => x.put("/index.html", c)); return r; })
