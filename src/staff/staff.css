@@ -14,7 +14,7 @@
 .st-tab{color:#cfd8e6!important;padding:10px 14px;border-radius:12px;font-weight:600;min-height:50px;font-size:17px}
 .st-tab[aria-selected=true]{background:var(--or);color:#fff!important}
 .st-tab .n{display:inline-block;background:#fff;color:var(--or);border-radius:999px;font-size:13px;padding:0 7px;margin-left:6px}
-.st-out{color:#cfd8e6!important;font-size:15px;text-decoration:underline;min-height:44px;padding:0 6px}
+.st-out{color:#cfd8e6;font-size:15px;text-decoration:underline;min-height:44px;padding:0 6px}
 .st-main{padding:14px max(2vw,12px) 60px;max-width:1300px;margin:0 auto}
 .st h2{margin:0 0 10px;font-size:22px}
 .muted{color:var(--mut);font-size:15px}

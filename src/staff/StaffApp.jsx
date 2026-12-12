@@ -172,7 +172,7 @@ function Panel({ perfil, onSalir }) {
             </button>
           ))}
         </nav>
-        {caja && <button className="st-out" aria-pressed={lento} style={lento ? { background: "#f59e0b", color: "#111" } : undefined}
+        {caja && <button className="st-out" aria-pressed={lento} style={lento ? { background: "#f59e0b", color: "#111", borderRadius: 8, textDecoration: "none", fontWeight: 700 } : { textDecoration: "none", border: "1px solid #cfd8e6", borderRadius: 8, padding: "0 10px" }}
           onClick={() => { ponerModoLento(!lento); toast(!lento ? "🐢 Modo internet lento: las ventas se guardan al instante en la tablet y se suben por detrás" : "Modo normal ✓"); }}>
           {lento ? "🐢 Lento: ON" : "🐢 Internet lento"}</button>}
         <button className="st-out" onClick={onSalir}>Salir</button>
