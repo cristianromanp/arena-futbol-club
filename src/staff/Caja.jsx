@@ -978,7 +978,7 @@ export function resumen(ventas) {
     if (v.debe > 0) { r.debe += v.debe; r.nDebe++; }
     for (const i of v.items || []) {
       const sub = (i.precio || 0) * (i.cantidad || 0);
-      if (i.tipo === "cancha") { r.canchas += sub; if (i.bono) r.bonos++; }
+      if (i.tipo === "cancha" || i.tipo === "abono_reserva") { r.canchas += sub; if (i.bono) r.bonos++; }
       else if (i.tipo === "abono_cuenta" || i.tipo === "abono_previo") r.cafeteria += sub; // abono de cuenta abierta: plata adelantada, se descuenta al cobrar
       else { r.cafeteria += sub; if (i.costo == null) r.sinCosto = true; else r.ganancia += sub - i.costo * i.cantidad; }
     }

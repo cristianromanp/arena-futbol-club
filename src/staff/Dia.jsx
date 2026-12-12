@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { rest, rpc, reservasDelDia, precioCancha, fmtMoney, horaBonita, hoyYMD, ymd, fechaLocal, telReserva, telBonito } from "../lib/api.js";
-import { Modal, Confirmar, Chip, HORAS, TIPOS, DEP_FIJA, DEP_DIARIA, useCada } from "./comun.jsx";
+import { Modal, Confirmar, Chip, HORAS, TIPOS, DEP_FIJA, DEP_DIARIA, useCada, Plata } from "./comun.jsx";
+import { venderSeguro } from "../lib/cola.js";
 
 const hh = (r) => parseInt(String(r.hora).slice(0, 2), 10);
 
@@ -316,6 +317,8 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
   const [tipo, setTipo] = useState("diaria");
   const [repite, setRepite] = useState(false);
   const [depPagado, setDepPagado] = useState(false);
+  const [abono, setAbono] = useState(0); // lo que abona: lo escribe la caja (0 = el valor de siempre)
+  const [metodoAbono, setMetodoAbono] = useState("efectivo");
   const [confianza, setConfianza] = useState(false);
   const [policiaNuevo, setPoliciaNuevo] = useState(false);
   const [fichas, setFichas] = useState(null);
@@ -347,7 +350,9 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
   const ocupada = (cid, h) => ocupadas.some((r) => r.cancha_id === cid && hh(r) === h);
   const deConfianza = confianza || cliente?.de_confianza;
   // Fijas: depósito de garantía. Del día: abono opcional.
-  const monto = deConfianza ? 0 : tipo === "fija" ? DEP_FIJA : tipo === "diaria" && depPagado ? DEP_DIARIA : 0;
+  const montoBase = tipo === "fija" ? DEP_FIJA : tipo === "diaria" && depPagado ? DEP_DIARIA : 0;
+  const monto = deConfianza ? 0 : depPagado && abono > 0 ? abono : montoBase;
+  const caja = perfil.rol !== "vendedor";
   const tarifa = cancha && hora != null ? precioCancha(tarifas, cancha.formato, `${hora}:00`) : null;
   const pct = cumple ? 10 : descuento;
   const listo = canchaId && hora != null && (cliente || nuevo.nombre.trim()) && !ocupada(canchaId, hora);
@@ -369,13 +374,23 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       } else if (confianza && !cliente.de_confianza) {
         await rest(`clientes?id=eq.${clienteId}`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify({ de_confianza: true, confianza_marcada_por: perfil.nombre }) });
       }
-      await rest("reservas", { method: "POST", prefer: "return=minimal", body: JSON.stringify({
+      const creada = await rest("reservas", { method: "POST", body: JSON.stringify({
         cancha_id: canchaId, cliente_id: clienteId, fecha, hora: `${String(hora).padStart(2, "0")}:00`,
         tipo, es_fija: repite, estado: "confirmada", origen: "caja",
         monto_deposito: monto, deposito_pagado: monto > 0 && depPagado,
         descuento_porcentaje: pct, motivo_descuento: cumple ? "cumpleaños" : pct > 0 ? `especial (${perfil.nombre})` : null,
         es_gratis: usarGratis && !repite,
         notas: notas.trim() || null }) });
+      // El abono que entra a la caja queda como venta, para que el cierre cuadre (al cobrar la cancha se descuenta)
+      if (caja && depPagado && monto > 0 && creada?.[0]?.id) {
+        const nom = cliente?.nombre || nuevo.nombre.trim();
+        try {
+          await venderSeguro({ metodo: metodoAbono, total: monto, efectivo: metodoAbono === "efectivo" ? monto : 0, bold: metodoAbono === "bold" ? monto : 0,
+            recibido: metodoAbono === "efectivo" ? monto : 0, vueltas: 0, nota: `Abono de reserva · ${fecha}`,
+            items: [{ tipo: "abono_reserva", nombre: `Abono reserva · ${cancha?.nombre} · ${horaBonita(`${hora}:00`)} · ${nom}`, precio: monto, cantidad: 1,
+              reserva_id: creada[0].id, cancha: cancha?.nombre, hora: `${String(hora).padStart(2, "0")}:00`, fecha_juego: fecha, reserva_tipo: tipo, cliente: nom }] });
+        } catch (e) { toast("La reserva quedó guardada, pero el abono no entró a la caja: " + e.message, true); }
+      }
       toast(usarGratis && !repite ? "Reserva guardada ✓ (hora gratis)" : "Reserva guardada ✓");
       onListo(fecha);
     } catch (e) {
@@ -447,11 +462,24 @@ export function NuevaReserva({ canchas, tarifas, perfil, previo, onListo, toast 
       )}
       {deConfianza ? (
         <p className="muted">Cliente de confianza: no necesita depósito.</p>
-      ) : tipo === "fija" ? (
-        <label className="check warn"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Ya pagó el depósito de {fmtMoney(DEP_FIJA)}</label>
-      ) : tipo === "diaria" ? (
-        <label className="check"><input type="checkbox" checked={depPagado} onChange={(e) => setDepPagado(e.target.checked)} /> Dejó un abono de {fmtMoney(DEP_DIARIA)} (opcional)</label>
-      ) : null}
+      ) : tipo === "fija" || tipo === "diaria" ? (<>
+        <label className={"check" + (tipo === "fija" ? " warn" : "")}><input type="checkbox" checked={depPagado} onChange={(e) => { setDepPagado(e.target.checked); if (e.target.checked && !abono) setAbono(tipo === "fija" ? DEP_FIJA : DEP_DIARIA); }} />
+          {tipo === "fija" ? " Ya pagó el depósito" : " Dejó un abono (opcional)"}</label>
+        {depPagado && (
+          <div className="card" style={{ margin: "6px 0 4px", padding: 12 }}>
+            <label className="lb" style={{ marginTop: 0 }}>¿Cuánto abonó?</label>
+            <Plata value={abono} onChange={setAbono} />
+            {tarifa != null && abono > tarifa && tipo === "diaria" && <p className="muted" style={{ color: "var(--bad)" }}>Es más que el valor de la hora ({fmtMoney(tarifa)}).</p>}
+            {caja && (<>
+              <div className="muted" style={{ marginTop: 8 }}>¿Cómo lo pagó? (entra a la caja de hoy)</div>
+              <div className="pills" style={{ marginTop: 4 }}>
+                <button className="pill" aria-pressed={metodoAbono === "efectivo"} onClick={() => setMetodoAbono("efectivo")}>Efectivo</button>
+                <button className="pill" aria-pressed={metodoAbono === "bold"} onClick={() => setMetodoAbono("bold")}>Bold / QR</button>
+              </div>
+            </>)}
+          </div>
+        )}
+      </>) : null}
       {fichas && <p className="muted" style={{ margin: "8px 0 0" }}>🎟️ {cliente.nombre} lleva {fichas.fichas} de {fichas.necesarias} fichas{!fichas.al_dia ? " · tiene deuda pendiente, no puede usar la gratis" : ""}.</p>}
       {fichas?.gratis_disponible && !repite && (
         <label className="check warn"><input type="checkbox" checked={usarGratis} onChange={(e) => setUsarGratis(e.target.checked)} /> Esta hora le sale gratis (completó sus fichas)</label>
