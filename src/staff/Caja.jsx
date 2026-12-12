@@ -138,7 +138,7 @@ export function Vender({ productos, tarifas, canchas = [], cobradas, carrito, se
     if (cat === "Canchas") setCat("Todo");
   }, toast, { activo: !pago, onCreado: onVendido });
 
-  const avisoGuardado = (r, txt) => toast(r.enLinea ? txt : "Sin internet: quedó guardada en la tablet y se sube sola cuando vuelva ✓");
+  const avisoGuardado = (r, txt) => toast(r.enLinea ? txt : r.lento ? txt + " (se sube por detrás)" : "Sin internet: quedó guardada en la tablet y se sube sola cuando vuelva ✓");
   // Si el pedido es una cuenta abierta, se cobra la cuenta (y se cierra); si no, es una venta normal
   const vender = async (p) => {
     if (!cuenta) return venderSeguro(p);

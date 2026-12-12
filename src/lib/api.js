@@ -111,18 +111,25 @@ const GUARDAR = /^(productos|canchas|tarifas|ventas|reservas|reserva_excepciones
 const guardarCopia = (path, data) => { if (!GUARDAR.test(path)) return; try { localStorage.setItem("arena-copia:" + path, JSON.stringify(data)); } catch { /* sin espacio */ } };
 const leerCopia = (path) => { try { const t = localStorage.getItem("arena-copia:" + path); return t == null ? undefined : JSON.parse(t); } catch { return undefined; } };
 
+// Internet lento: con el modo activado, lo guardado en la tablet se muestra al instante y se actualiza por detrás.
+// Sin el modo, si el servidor tarda más de unos segundos también se usa lo guardado.
+export const modoLento = () => { try { return localStorage.getItem("arena-modo-lento") === "1"; } catch { return false; } };
+export const ponerModoLento = (v) => { try { localStorage.setItem("arena-modo-lento", v ? "1" : "0"); } catch { /* nada */ } window.dispatchEvent(new Event("arena-modo-lento")); };
+export const ESPERA_MAX = 4000;
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---------- REST ----------
 export async function rest(path, options = {}) {
   const lectura = !options.method || options.method === "GET";
+  const pedido = restEnLinea(path, options).then((data) => { if (lectura) guardarCopia(path, data); return data; });
+  const copia = lectura ? leerCopia(path) : undefined;
   try {
-    const data = await restEnLinea(path, options);
-    if (lectura) guardarCopia(path, data);
-    return data;
+    if (copia === undefined) return await pedido;
+    pedido.catch(() => {}); // si se usa la copia, el pedido sigue por detrás y actualiza lo guardado
+    if (modoLento()) return copia;
+    return await Promise.race([pedido, espera(ESPERA_MAX).then(() => copia)]);
   } catch (e) {
-    if (lectura && esErrorDeRed(e)) {
-      const copia = leerCopia(path);
-      if (copia !== undefined) return copia;
-    }
+    if (copia !== undefined && esErrorDeRed(e)) return copia;
     throw e;
   }
 }

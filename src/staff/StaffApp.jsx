@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import "./staff.css";
-import { entrar, salir, sesionActual, rest, hoyYMD, fmtMoney } from "../lib/api.js";
+import { entrar, salir, sesionActual, rest, hoyYMD, fmtMoney, modoLento, ponerModoLento } from "../lib/api.js";
 import { useToast, useCada } from "./comun.jsx";
 import { Dia, NuevaReserva } from "./Dia.jsx";
 import { Vender, Pedido, Inventario, VentasDia, Cierre, lineaCancha } from "./Caja.jsx";
@@ -57,6 +57,8 @@ function Panel({ perfil, onSalir }) {
   const [cola, setCola] = useState(leerCola());
   const [errores, setErrores] = useState(leerErrores());
   const [enLinea, setEnLinea] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
+  const [lento, setLento] = useState(modoLento());
+  useEffect(() => { const f = () => setLento(modoLento()); window.addEventListener("arena-modo-lento", f); return () => window.removeEventListener("arena-modo-lento", f); }, []);
   const [carrito, setCarrito] = useState([]);
   const [previo, setPrevio] = useState(null);
   const [err, setErr] = useState("");
@@ -81,12 +83,14 @@ function Panel({ perfil, onSalir }) {
     const cambio = () => { setCola(leerCola()); setErrores(leerErrores()); };
     const online = () => { setEnLinea(true); subir(); };
     const offline = () => setEnLinea(false);
+    const recargar = () => { cargarVentas(); cargarProductos(); };
+    window.addEventListener("arena-subidas", recargar);
     window.addEventListener("arena-cola", cambio); window.addEventListener("online", online); window.addEventListener("offline", offline);
-    return () => { window.removeEventListener("arena-cola", cambio); window.removeEventListener("online", online); window.removeEventListener("offline", offline); };
+    return () => { window.removeEventListener("arena-subidas", recargar); window.removeEventListener("arena-cola", cambio); window.removeEventListener("online", online); window.removeEventListener("offline", offline); };
   }, []);
   const subir = async () => {
     const n = await subirCola();
-    if (n) { toast(`Volvió el internet: ${n} venta(s) subidas ✓`); cargarVentas(); cargarProductos(); }
+    if (n) { if (!modoLento()) toast(`Volvió el internet: ${n} venta(s) subidas ✓`); cargarVentas(); cargarProductos(); }
   };
   useCada(subir, 15000, []);
   const ventas = useMemo(() => {
@@ -168,9 +172,13 @@ function Panel({ perfil, onSalir }) {
             </button>
           ))}
         </nav>
+        {caja && <button className="st-out" aria-pressed={lento} style={lento ? { background: "#f59e0b", color: "#111" } : undefined}
+          onClick={() => { ponerModoLento(!lento); toast(!lento ? "🐢 Modo internet lento: las ventas se guardan al instante en la tablet y se suben por detrás" : "Modo normal ✓"); }}>
+          {lento ? "🐢 Lento: ON" : "🐢 Internet lento"}</button>}
         <button className="st-out" onClick={onSalir}>Salir</button>
       </header>
       <main className="st-main">
+        {lento && enLinea && caja && <div className="offline subiendo"><b>🐢 Modo internet lento.</b> Las ventas se guardan al instante en la tablet y se suben solas por detrás. Las cuentas abiertas y las reservas sí esperan al internet. Cuando el internet mejore, toque "Lento: ON" para apagarlo.</div>}
         {(!enLinea || cola.length > 0) && (
           <div className={"offline" + (enLinea ? " subiendo" : "")}>
             {!enLinea ? <b>⚠️ Sin internet.</b> : <b>⏳ Subiendo ventas…</b>}{" "}
